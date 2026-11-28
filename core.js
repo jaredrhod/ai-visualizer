@@ -344,6 +344,27 @@ const AV = (() => {
 #avchat textarea:focus{border-color:#3ddc84}
 #avchat .in button{background:#0c2416;border:1px solid #1d4a31;color:#3ddc84;
   font:11px ${CHAT_FONT};letter-spacing:.2em;padding:0 14px;border-radius:4px;cursor:pointer}
+#avchat .in button.att{width:42px;padding:0;display:flex;align-items:center;
+  justify-content:center;background:none;border-color:#1c2f26;color:#5a6a72}
+#avchat .in button.att:hover{color:#3ddc84;border-color:#3ddc84}
+#avchat .in button.att svg{width:18px;height:18px}
+#avchat .tray{display:none;flex-wrap:wrap;gap:6px;padding:10px 16px 0;
+  border-top:1px solid #12271c}
+#avchat .tray.show{display:flex}
+#avchat .tray + .in{border-top:none}
+#avchat .chip{display:flex;align-items:center;gap:6px;max-width:100%;background:#06150d;
+  border:1px solid #1d4a31;border-radius:4px;padding:3px 4px 3px 6px;font-size:11px}
+#avchat .chip img{width:28px;height:28px;object-fit:cover;border-radius:3px;flex:none}
+#avchat .chip svg{width:16px;height:16px;color:#3ddc84;flex:none}
+#avchat .chip .nm{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#avchat .chip .sz{color:#5a6a72}
+#avchat .chip button{background:none;border:none;color:#5a6a72;cursor:pointer;
+  font:14px ${CHAT_FONT};padding:0 3px;line-height:1}
+#avchat .chip button:hover{color:#e86a6a}
+#avchat .m .files{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#avchat .m .files img{max-width:150px;max-height:110px;border-radius:3px;border:1px solid #1d4a31}
+#avchat .m .files .chip{background:none}
+#avchat.drop{box-shadow:inset 0 0 0 2px #3ddc84,-12px 0 40px rgba(0,0,0,.5)}
 #avchattab{position:fixed;right:0;top:50%;z-index:59;transform:translateY(-50%);
   writing-mode:vertical-rl;padding:14px 6px;background:rgba(4,16,10,.9);
   border:1px solid #1c2f26;border-right:none;border-radius:5px 0 0 5px;
@@ -352,6 +373,14 @@ const AV = (() => {
 #avchattab.show{opacity:.8;pointer-events:auto}
 #avchattab.unread{color:#e7c368;border-color:#4a3d1e}
 #avchattab:hover{color:#e8f0f2}`;
+  // Static markup only; no user data ever goes through innerHTML.
+  const CHAT_ICON = {
+    clip: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+    file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+    image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
+  };
+  const ATTACH_MAX_BYTES = 25 * 1024 * 1024;  // server.py UPLOAD_MAX_BYTES
+  const ATTACH_MAX_FILES = 10;                // server.py UPLOAD_MAX_FILES
 
   // Static markup only; no user data ever goes through innerHTML.
   const CHAT_ICON = {
@@ -375,7 +404,10 @@ const AV = (() => {
       `<span class="perm"><button data-say="yes">YES</button>` +
       `<button data-say="no">NO</button>` +
       `<button data-say="details">DETAILS</button></span></div>` +
-      `<div class="in"><textarea></textarea>` +
+      `<div class="tray"></div>` +
+      `<div class="in"><button class="att" title="attach files (or paste / drop them here)">${CHAT_ICON.clip}</button>` +
+      `<input type="file" multiple hidden>` +
+      `<textarea></textarea>` +
       `<button class="send">SEND</button></div>`;
     document.body.appendChild(box);
     const tab = document.createElement("div");
@@ -389,7 +421,10 @@ const AV = (() => {
     const askPerm = box.querySelector(".askbar .perm");
     const input = box.querySelector("textarea");
     const pinBtn = box.querySelector(".pin");
-    input.placeholder = `Type to ${A.name}... (Enter sends)`;
+    const trayEl = box.querySelector(".tray");
+    const picker = box.querySelector("input[type=file]");
+    input.placeholder = `Type to ${A.name}... (Enter sends, paste or drop files)`;
+    const staged = [];   // {file, name, url} waiting for the next send
 
     let session = "", since = 0, unread = 0, open = false, hover = false;
     let pinned = false, lastAskTs = null, ask = null, idleSince = null;
@@ -426,19 +461,109 @@ const AV = (() => {
       return d;
     }
 
-    async function send(text) {
+    /* ---- attachments: paperclip, paste and drop all land in `staged` ---- */
+    function fmtSize(n) {
+      return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB"
+        : (n / 1048576).toFixed(1) + " MB";
+    }
+    function fileChip(item, onRemove) {
+      const c = document.createElement("div");
+      c.className = "chip";
+      c.title = item.name;
+      if (item.url) {
+        const img = document.createElement("img");
+        img.src = item.url; img.alt = "";
+        c.appendChild(img);
+      } else {
+        const ic = document.createElement("span");
+        ic.innerHTML = CHAT_ICON.file;
+        c.appendChild(ic.firstChild);
+      }
+      const nm = document.createElement("span");
+      nm.className = "nm"; nm.textContent = item.name;
+      const sz = document.createElement("span");
+      sz.className = "sz"; sz.textContent = fmtSize(item.file.size);
+      c.append(nm, sz);
+      if (onRemove) {
+        const x = document.createElement("button");
+        x.textContent = "\u00d7"; x.title = "remove";
+        x.onclick = onRemove;
+        c.appendChild(x);
+      }
+      return c;
+    }
+    function paintTray() {
+      trayEl.textContent = "";
+      for (const item of staged) {
+        trayEl.appendChild(fileChip(item, () => {
+          staged.splice(staged.indexOf(item), 1);
+          if (item.url) URL.revokeObjectURL(item.url);
+          paintTray();
+        }));
+      }
+      trayEl.classList.toggle("show", staged.length > 0);
+    }
+    function stage(files) {
+      for (const f of files) {
+        if (staged.length >= ATTACH_MAX_FILES) {
+          addLine("sys", `At most ${ATTACH_MAX_FILES} files per message.`); break;
+        }
+        if (f.size > ATTACH_MAX_BYTES) {
+          addLine("sys", `${f.name || "file"} is ${fmtSize(f.size)}; the limit is ${fmtSize(ATTACH_MAX_BYTES)}.`);
+          continue;
+        }
+        // a pasted screenshot arrives nameless (or as "image.png")
+        let name = f.name && f.name !== "image.png" ? f.name : "";
+        if (!name) {
+          const ext = (f.type.split("/")[1] || "bin").replace("jpeg", "jpg");
+          name = `pasted-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`;
+        }
+        const url = f.type.startsWith("image/") ? URL.createObjectURL(f) : null;
+        staged.push({ file: f, name, url });
+      }
+      paintTray();
+      input.focus();
+    }
+    async function upload(item) {
+      const r = await fetch("/upload", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/octet-stream",
+                   "X-Chat-Key": A._chatKey || "",
+                   "X-File-Name": encodeURIComponent(item.name) },
+        body: item.file });
+      if (!r.ok) throw new Error(`upload of ${item.name}: HTTP ${r.status}`);
+      return (await r.json()).path;
+    }
+
+    async function send(text, withFiles = true) {
       text = text.replace(/\s+/g, " ").trim();
-      if (!text) return;
+      const files = withFiles ? staged.splice(0) : [];
+      if (!text && !files.length) return;
+      paintTray();
       const el = addLine("you", text, "pending");
-      const p = { text, el, t: Date.now() };
+      if (files.length) {
+        const row = document.createElement("div");
+        row.className = "files";
+        for (const item of files) row.appendChild(fileChip(item));
+        el.appendChild(row);
+        scrollEnd();
+      }
+      // the "not picked up" clock starts once uploads are done
+      const p = { text, el, t: files.length ? Infinity : Date.now() };
       pendings.push(p);
       try {
+        const paths = [];
+        for (const item of files) paths.push(await upload(item));
         const r = await fetch("/say", {
           method: "POST", cache: "no-store",
           headers: { "Content-Type": "application/json",
                      "X-Chat-Key": A._chatKey || "" },
-          body: JSON.stringify({ text }) });
+          body: JSON.stringify({ text, files: paths }) });
         if (!r.ok) throw new Error("HTTP " + r.status);
+        // the feed echoes the line as the server wrote it, file paths included
+        const j = await r.json().catch(() => ({}));
+        if (j.text) p.text = j.text;
+        p.t = Date.now();
       } catch (e) {
         pendings.splice(pendings.indexOf(p), 1);
         el.classList.remove("pending"); el.classList.add("lost");
@@ -460,13 +585,41 @@ const AV = (() => {
     box.querySelector(".send").onclick = () => {
       const t = input.value; input.value = ""; send(t); input.focus();
     };
+    box.querySelector(".att").onclick = () => picker.click();
+    picker.onchange = () => { stage([...picker.files]); picker.value = ""; };
+    box.addEventListener("paste", e => {
+      const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+      if (!files.length) return;
+      // a file copied in Explorer or a screenshot: attach it. When the
+      // clipboard also carries text (e.g. cells from Excel), let the text
+      // paste as well.
+      if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+      stage(files);
+    });
+    let dragDepth = 0;
+    box.addEventListener("dragenter", e => {
+      if (![...e.dataTransfer.types].includes("Files")) return;
+      e.preventDefault(); dragDepth++; box.classList.add("drop");
+    });
+    box.addEventListener("dragover", e => {
+      if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    });
+    box.addEventListener("dragleave", () => {
+      if (--dragDepth <= 0) { dragDepth = 0; box.classList.remove("drop"); }
+    });
+    box.addEventListener("drop", e => {
+      dragDepth = 0; box.classList.remove("drop");
+      if (!e.dataTransfer.files.length) return;
+      e.preventDefault();
+      stage([...e.dataTransfer.files]);
+    });
     askEl.addEventListener("click", e => {
       const s = e.target && e.target.dataset && e.target.dataset.say;
       // one answer per ask: a double tap must never send "yes" twice
       if (!s || !ask || answeredTs === ask.ts) return;
       answeredTs = ask.ts;
       askPerm.style.display = "none";
-      send(s);
+      send(s, false);
     });
     box.querySelector(".x").onclick = () => setOpen(false);
     pinBtn.onclick = () => {
@@ -544,7 +697,7 @@ const AV = (() => {
           pendings.splice(i, 1);
         }
       }
-      const busy = pinned || ask || hover || input.value ||
+      const busy = pinned || ask || hover || input.value || staged.length ||
         document.activeElement === input;
       if (open && !busy) {
         if (idleSince === null) idleSince = now;
@@ -561,6 +714,234 @@ const AV = (() => {
     poll();
   }
 
+  /* ------------------------------ presentation ----------------------------- */
+  // A deck published by present.py (served read-only at /present) is drawn
+  // over whichever face is running, so the agent can show things while it
+  // talks. Everything is rendered with textContent / img.src: deck text is
+  // never parsed as HTML. Esc or the close button hides the deck until a new
+  // one is published.
+  const PRESENT_POLL_MS = 700;
+  const PRESENT_CSS = `
+@property --avf{syntax:'<percentage>';inherits:false;initial-value:100%}
+/* the face's canvas, so it can step aside while a deck is showing */
+canvas#stage{transition:transform .8s ease,--avf .8s ease;transform-origin:0 100%;
+  -webkit-mask-image:radial-gradient(ellipse farthest-corner at 50% 50%,#000 var(--avf),transparent calc(var(--avf) + 25%));
+  mask-image:radial-gradient(ellipse farthest-corner at 50% 50%,#000 var(--avf),transparent calc(var(--avf) + 25%))}
+body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
+#avpresent{position:fixed;inset:0;z-index:55;pointer-events:none;opacity:0;
+  overflow:hidden;transition:opacity .6s ease;
+  font:15px/1.55 ${CHAT_FONT};color:#d8e6e0}
+#avpresent.on{opacity:1}
+/* each slide is a sheet on the table: the newest sits in the middle, the
+   older ones rest around the edges, tilted and skewed like loose papers.
+   Position, tilt and scale come from CSS variables set per sheet. */
+#avpresent .paper{position:absolute;left:50%;top:50%;width:clamp(380px,46vw,780px);
+  max-height:86vh;overflow:hidden;display:flex;flex-direction:column;gap:12px;
+  box-sizing:border-box;padding:40px 56px;
+  background:radial-gradient(ellipse at center,rgba(2,10,6,.9) 55%,rgba(2,10,6,.55) 100%);
+  transform:translate(-50%,-50%) translate(var(--x,0),var(--y,0))
+    rotate(var(--r,0deg)) skewX(var(--k,0deg)) scale(var(--s,1));
+  transition:transform 1s cubic-bezier(.2,.8,.2,1),opacity .8s ease,filter .8s ease;
+  /* feathered edges: the sheet melts into the face behind it */
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 9%,#000 91%,transparent),
+    linear-gradient(to bottom,transparent,#000 9%,#000 91%,transparent);
+  -webkit-mask-composite:source-in;
+  mask-image:linear-gradient(to right,transparent,#000 9%,#000 91%,transparent),
+    linear-gradient(to bottom,transparent,#000 9%,#000 91%,transparent);
+  mask-composite:intersect}
+#avpresent .paper.media{width:clamp(380px,80vw,1700px);max-height:96vh;padding:2.5vh 3vw}
+#avpresent .paper.rest{opacity:.8;filter:brightness(.75)}
+#avpresent .paper.gone{opacity:0}
+#avpresent h2{margin:0;font:600 22px ${CHAT_FONT};letter-spacing:.14em;color:#3ddc84}
+#avpresent p{margin:0;white-space:pre-wrap}
+#avpresent ul{margin:0;padding-left:20px}
+#avpresent li{margin:4px 0}
+#avpresent img,#avpresent video{max-width:100%;max-height:80vh;object-fit:contain;align-self:center;
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 6%,#000 94%,transparent),
+    linear-gradient(to bottom,transparent,#000 6%,#000 94%,transparent);
+  -webkit-mask-composite:source-in;
+  mask-image:linear-gradient(to right,transparent,#000 6%,#000 94%,transparent),
+    linear-gradient(to bottom,transparent,#000 6%,#000 94%,transparent);
+  mask-composite:intersect}
+#avpresent .src{font-size:10px;letter-spacing:.25em;color:#5a6a72}
+#avpresent .ft{position:absolute;left:50%;bottom:2.5vh;transform:translateX(-50%);
+  width:min(420px,38vw);pointer-events:auto;display:flex;align-items:center;gap:12px;
+  font-size:11px;letter-spacing:.2em;color:#5a6a72}
+#avpresent .dots{display:flex;gap:6px;flex:1}
+#avpresent .dots i{width:7px;height:7px;border-radius:50%;background:#12271c}
+#avpresent .dots i.cur{background:#3ddc84}
+#avpresent button{background:none;border:1px solid #1c2f26;color:#5a6a72;
+  font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer}
+#avpresent button:hover{color:#e8f0f2;border-color:#3ddc84}`;
+
+  function presentInit() {
+    const st = document.createElement("style");
+    st.textContent = PRESENT_CSS;
+    document.head.appendChild(st);
+    const root = document.createElement("div");
+    root.id = "avpresent";
+    root.innerHTML = `<div class="ft"><span class="num"></span>` +
+      `<span class="dots"></span><button class="x" title="Esc">CLOSE</button></div>`;
+    document.body.appendChild(root);
+    const numEl = root.querySelector(".num");
+    const dotsEl = root.querySelector(".dots");
+    const papers = new Map();           // slide index -> sheet element
+    let deckId = "", builtId = "", shownKey = "", dismissed = "";
+
+    function el(tag, text) {
+      const e = document.createElement(tag);
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+
+    // Stable pseudo-random numbers per sheet, so a sheet always rests in
+    // the same spot and never jumps when a newer one arrives.
+    function rnd(seed, salt) {
+      let h = 2166136261;
+      for (const c of seed + ":" + salt) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+      return ((h >>> 0) % 10000) / 10000;
+    }
+    // Rest spots (vw, vh from the middle). The bottom-left corner is left
+    // clear: that is where the listener sits during a presentation.
+    const SPOTS = [[-31, -20], [31, -16], [-34, 6], [34, 14], [-20, -33],
+                   [22, -34], [37, -2], [-37, -6]];
+
+    function buildPaper(s) {
+      const p = el("div");
+      p.className = "paper" + (s.image || s.video ? " media" : "");
+      if (s.title) p.appendChild(el("h2", String(s.title)));
+      if (s.image) {
+        const img = el("img");
+        img.alt = String(s.title || "");
+        img.src = "/present/media/" + encodeURIComponent(String(s.image));
+        p.appendChild(img);
+      }
+      if (s.video) {
+        const v = el("video");
+        v.src = "/present/media/" + encodeURIComponent(String(s.video));
+        v.loop = true;
+        v.playsInline = true;
+        v.muted = !s.sound;
+        v.dataset.sound = s.sound ? "1" : "";
+        p.appendChild(v);
+      }
+      if (s.text) p.appendChild(el("p", String(s.text)));
+      if (Array.isArray(s.bullets) && s.bullets.length) {
+        const ul = el("ul");
+        for (const b of s.bullets) ul.appendChild(el("li", String(b)));
+        p.appendChild(ul);
+      }
+      if (s.source) p.appendChild(el("div", "SOURCE: " + String(s.source))).className = "src";
+      return p;
+    }
+
+    function setVideo(p, current) {
+      const v = p.querySelector("video");
+      if (!v) return;
+      if (!current) { v.pause(); v.muted = true; return; }
+      v.muted = !v.dataset.sound;
+      v.play().catch(() => {          // the browser refuses sound until the page was clicked
+        v.muted = true;
+        v.play().catch(() => {});
+      });
+    }
+
+    function layout(deck) {
+      const slides = deck.slides, cur = deck.index;
+      for (const [i, p] of papers) {
+        if (i > cur) {
+          p.classList.add("gone");
+          setVideo(p, false);
+          setTimeout(() => p.remove(), 900);
+          papers.delete(i);
+        }
+      }
+      for (let i = 0; i <= cur; i++) {
+        let p = papers.get(i);
+        let fresh = false;
+        if (!p) {
+          p = buildPaper(slides[i] || {});
+          p.style.opacity = "0";
+          p.style.setProperty("--s", ".82");
+          root.appendChild(p);
+          papers.set(i, p);
+          fresh = true;
+        }
+        const isCur = i === cur;
+        const seed = builtId + ":" + i;
+        const spot = SPOTS[i % SPOTS.length];
+        const tilt = (rnd(seed, "r") * 16 - 8) || 4;
+        const set = (x, y, r, k, s) => {
+          p.style.setProperty("--x", x);
+          p.style.setProperty("--y", y);
+          p.style.setProperty("--r", r + "deg");
+          p.style.setProperty("--k", k + "deg");
+          p.style.setProperty("--s", s);
+        };
+        const apply = () => {
+          p.style.opacity = "";
+          p.style.zIndex = isCur ? 1000 : i;
+          p.classList.toggle("rest", !isCur);
+          if (isCur) {
+            set("0", "0", (tilt / 8).toFixed(2), 0, 1);
+          } else {
+            set((spot[0] + rnd(seed, "x") * 4 - 2) + "vw",
+                (spot[1] + rnd(seed, "y") * 4 - 2) + "vh",
+                (Math.abs(tilt) < 2 ? 3 * Math.sign(tilt || 1) : tilt).toFixed(1),
+                (rnd(seed, "k") * 6 - 3).toFixed(1),
+                (0.5 + rnd(seed, "s") * 0.08).toFixed(2));
+          }
+          setVideo(p, isCur);
+        };
+        if (fresh) requestAnimationFrame(() => requestAnimationFrame(apply));
+        else apply();
+      }
+      numEl.textContent = `${cur + 1} / ${slides.length}`;
+      dotsEl.replaceChildren();
+      for (let k = 0; k < slides.length; k++)
+        dotsEl.appendChild(el("i")).className = k === cur ? "cur" : "";
+    }
+
+    function clearPapers() {
+      for (const p of papers.values()) { setVideo(p, false); p.remove(); }
+      papers.clear();
+    }
+
+    function setOn(on) {
+      root.classList.toggle("on", on);
+      document.body.classList.toggle("avpresenting", on);
+      if (!on) for (const p of papers.values()) setVideo(p, false);
+    }
+    function close() { dismissed = deckId; setOn(false); }
+    root.querySelector(".x").addEventListener("click", close);
+    addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+
+    async function poll() {
+      try {
+        const r = await fetch("/present", { cache: "no-store" });
+        const deck = await r.json();
+        const slides = Array.isArray(deck.slides) ? deck.slides : [];
+        const show = deck.open && slides.length && deck.id !== dismissed;
+        if (show) {
+          deckId = String(deck.id);
+          if (deckId !== builtId) { clearPapers(); builtId = deckId; shownKey = ""; }
+          deck.index = Math.max(0, Math.min(slides.length - 1, deck.index | 0));
+          const key = deckId + ":" + deck.index;
+          if (key !== shownKey) {
+            shownKey = key;
+            layout(deck);
+          }
+          setOn(true);
+        } else if (root.classList.contains("on")) {
+          setOn(false);
+          shownKey = "";
+        }
+      } catch (e) { /* server restarting: try again */ }
+      setTimeout(poll, PRESENT_POLL_MS);
+    }
+    poll();
+  }
+
   /* ---------------------------------- init --------------------------------- */
   A.init = (opts = {}) => {
     A._mic = !!opts.mic;
@@ -573,7 +954,7 @@ const AV = (() => {
         .then(r => r.json()).then(cfg => {
           applyConfig(cfg);
           A._chatKey = cfg.chat_key || "";
-          if (cfg.chat && opts.chat !== false) chatInit();
+          if (cfg.chat && opts.chat !== false) { chatInit(); presentInit(); }
         })
         .catch(() => applyConfig({}));
     }

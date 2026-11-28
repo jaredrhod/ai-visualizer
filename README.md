@@ -61,6 +61,8 @@ Every face carries a hidable chat bar on the right (live mode only, never in dem
 
 Typing in the bar sends the line to the voice line as a typed turn, exactly like typing in backtalk's terminal. That's the one place this server writes to the bus (`.voice_inbox`), and it's locked: `/say` requires the per-launch chat key only a page served from here can read, an `Origin` and `Host` naming this server, and a JSON body. Other pages in your browser can't type to your agent.
 
+**Attachments.** Click the paperclip left of the input, paste (Ctrl+V a screenshot or a file copied in Explorer), or drop files on the bar. They show as chips above the input (thumbnails for images, × to remove) and go out with the next send, up to 10 files of 25 MB each. Each file is posted to `/upload` (same lock as `/say`) and stored in `.voice_uploads/` in the bus folder, and the typed turn gets `[Attached files, read them: <paths>]` appended so the agent opens them with its own file tools. Uploads older than 7 days are pruned.
+
 ## The thinking sound
 
 `assets/thinking.wav` is the processing sound from my videos, and it ships here because people kept asking for it. The face plays it in the browser while the agent thinks, and it automatically stays quiet when your voice line is already playing its own, so you never hear it twice. Move the mouse and a small SND toggle appears bottom left; browsers may need one click on the page before they allow audio at all. Turn it off for good with `"thinking_sound": false` in the config.

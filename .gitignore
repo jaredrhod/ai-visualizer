@@ -5,5 +5,10 @@ __pycache__/
 .voice_waveform
 .voice_loading_pid
 .voice_alert
+.voice_feed
+.voice_ask
+.voice_inbox
+.voice_rate_limits
+.voice_uploads/
 # your personal config, created at setup: never tracked, never touched by updates
 ai-visualizer.json
