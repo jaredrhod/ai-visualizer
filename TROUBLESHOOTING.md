@@ -13,6 +13,13 @@ The face is only as alive as the bus it reads. Work down the chain:
 2. Check where your voice line writes its signals. backtalk's default is its own repo folder. Either set `bus_dir` here to that folder, or set `signals_dir` there to this folder. Both configs need a restart after editing.
 3. While the voice line talks, the bus folder should contain `.voice_state` and `.voice_waveform` with fresh timestamps. `ls -la` them. If they are not updating, the problem is on the voice line's side.
 
+## The chat bar is empty, or says "Not picked up yet"
+
+- Empty: the bar reads `.voice_feed` from the bus folder, which only a backtalk build with the chat feed writes. Restart backtalk after updating it; the feed starts fresh with each voice-line launch.
+- "Not picked up yet": the line reached `.voice_inbox` but the voice line hasn't consumed it. Either backtalk isn't running, or it's still warming up its brain (the line is delivered as soon as it's ready, and the flag clears itself).
+- "Not sent (HTTP 403)": the page was opened from a different address than `127.0.0.1` or `localhost`, or the server restarted after the page loaded (the chat key changes every launch). Reload the face.
+- Opening the face by file path or `?demo=1` shows no bar on purpose.
+
 ## No thinking sound
 
 - Browsers block audio until you interact with a page once. Click anywhere on the face, then trigger a thinking state.
