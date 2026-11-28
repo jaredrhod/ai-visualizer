@@ -1,0 +1,161 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Jarvis</title>
+<style>
+  html,body{margin:0;height:100%;background:#02100a;color:#d8ffe8;font-family:system-ui,sans-serif}
+  body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom)}
+  #bar{display:flex;justify-content:space-between;align-items:center;padding:10px 2px;color:#3ddc84;letter-spacing:3px}
+  #bar a{color:#8aa6ff;text-decoration:none;font-size:14px;letter-spacing:0;margin-left:14px}
+  #log{flex:1;overflow-y:auto;font-size:16px;line-height:1.4;-webkit-overflow-scrolling:touch}
+  .l{margin:8px 0;padding:8px 12px;border-radius:12px;background:#06150d;border-left:4px solid #3ddc84;white-space:pre-wrap}
+  .l.you{border-color:#e0b947;background:#14130a}
+  .l.sys{border-color:#5a6a72;color:#9ab}
+  #status{text-align:center;min-height:1.4em;color:#9fd;margin:6px 0}
+  #talk{width:100%;padding:26px 0;font-size:22px;border:0;border-radius:18px;background:#3ddc84;color:#02100a;margin:6px 0;touch-action:manipulation}
+  #talk.rec{background:#e05a47;color:#fff}
+  #row{display:flex;gap:8px;margin:6px 0}
+  #txt{flex:1;padding:12px;font-size:16px;border-radius:10px;border:1px solid #3ddc84;background:#06150d;color:#d8ffe8;min-width:0}
+  #send{padding:12px 18px;font-size:16px;border:0;border-radius:10px;background:#3ddc84;color:#02100a}
+  label{font-size:14px;color:#9ab;display:block;margin:4px 0 10px}
+</style></head><body>
+<div id="bar"><span>JARVIS</span><span><a href="/faces/board/">Face</a><a href="/logout">Log out</a></span></div>
+<div id="log"></div>
+<div id="status">Tap to talk</div>
+<button id="talk">Tap to talk</button>
+<div id="row"><input id="txt" placeholder="or type" autocomplete="off"><button id="send">Send</button></div>
+<label><input type="checkbox" id="here" checked> Speak replies on this device (mutes this computer's speakers)</label>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const logEl = $("#log"), statusEl = $("#status"), talk = $("#talk");
+let ctx = null, stream = null, proc = null, src = null, chunks = [], rec = false;
+let since = 0, session = "", feedSince = 0, playing = false, queue = [];
+
+function setStatus(t) { statusEl.textContent = t; }
+function addLine(kind, text) {
+  const d = document.createElement("div");
+  d.className = "l " + kind; d.textContent = text;
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function ensureCtx() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state !== "running") await ctx.resume();
+}
+
+function down(buf, from, to) {
+  if (from === to) return buf;
+  const r = from / to, n = Math.floor(buf.length / r), o = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * r), b = Math.min(buf.length, Math.floor((i + 1) * r));
+    let s = 0; for (let j = a; j < b; j++) s += buf[j];
+    o[i] = s / ((b - a) || 1);
+  }
+  return o;
+}
+function wav16k(f32) {
+  const b = new ArrayBuffer(44 + f32.length * 2), v = new DataView(b);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + f32.length * 2, true); w(8, "WAVEfmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, f32.length * 2, true);
+  for (let i = 0; i < f32.length; i++) {
+    const s = Math.max(-1, Math.min(1, f32[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+  return b;
+}
+
+async function startRec() {
+  await ensureCtx();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setStatus("No microphone access here. Use the https address."); return;
+  }
+  stream = stream || await navigator.mediaDevices.getUserMedia(
+    { audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  src = ctx.createMediaStreamSource(stream);
+  proc = ctx.createScriptProcessor(4096, 1, 1);
+  chunks = [];
+  proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(proc); proc.connect(ctx.destination);
+  rec = true; talk.classList.add("rec"); talk.textContent = "Listening, tap to send";
+  setStatus("Listening...");
+}
+
+async function stopRec() {
+  rec = false; talk.classList.remove("rec"); talk.textContent = "Tap to talk";
+  try { src.disconnect(); proc.disconnect(); } catch (e) {}
+  let n = 0; for (const c of chunks) n += c.length;
+  const all = new Float32Array(n); let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  chunks = [];
+  if (n < ctx.sampleRate * 0.3) { setStatus("Too short"); return; }
+  setStatus("Sending...");
+  const r = await fetch("/remote/audio", { method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: wav16k(down(all, ctx.sampleRate, 16000)) });
+  setStatus(r.ok ? "Thinking..." : "Send failed (" + r.status + ")");
+  if (r.status === 401) location.href = "/login";
+}
+
+talk.addEventListener("click", async () => {
+  try { rec ? await stopRec() : await startRec(); }
+  catch (e) { setStatus("Mic error: " + e.message); rec = false; talk.classList.remove("rec"); }
+});
+
+async function say(text) {
+  if (!text) return;
+  addLine("you", text);
+  await fetch("/say", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }) });
+}
+$("#send").addEventListener("click", () => { const t = $("#txt").value.trim(); $("#txt").value = ""; say(t); });
+$("#txt").addEventListener("keydown", e => { if (e.key === "Enter") $("#send").click(); });
+
+async function playNext() {
+  if (playing || !queue.length) { if (!playing && !rec) setStatus("Tap to talk"); return; }
+  playing = true; setStatus("Speaking...");
+  const url = queue.shift();
+  try {
+    await ensureCtx();
+    const buf = await (await fetch(url)).arrayBuffer();
+    const audio = await ctx.decodeAudioData(buf);
+    const s = ctx.createBufferSource(); s.buffer = audio; s.connect(ctx.destination);
+    await new Promise(res => { s.onended = res; s.start(); });
+  } catch (e) { /* skip a bad clip */ }
+  playing = false; playNext();
+}
+
+async function pollOut() {
+  try {
+    const hb = $("#here").checked ? 1 : 0;
+    const r = await fetch(`/remote/out?since=${since}&hb=${hb}`, { cache: "no-store" });
+    if (r.status === 401) { location.href = "/login"; return; }
+    const j = await r.json();
+    for (const it of j.items || []) { since = Math.max(since, it.n); if (hb) queue.push(it.url); }
+    if (queue.length) playNext();
+  } catch (e) {}
+}
+
+async function pollFeed() {
+  try {
+    const r = await fetch(`/feed?session=${encodeURIComponent(session)}&since=${feedSince}`, { cache: "no-store" });
+    const f = await r.json();
+    if (f.session && f.session !== session) { session = f.session; feedSince = 0; logEl.textContent = ""; }
+    for (const it of f.items || []) {
+      if (!(it.id > feedSince)) continue;
+      feedSince = it.id;
+      addLine(it.kind || "sys", it.text);
+    }
+  } catch (e) {}
+}
+
+(async () => {
+  // start "since" at the newest clip so old replies are not replayed
+  try { const j = await (await fetch("/remote/out?since=0")).json(); for (const it of j.items || []) since = Math.max(since, it.n); } catch (e) {}
+  setInterval(pollOut, 700); setInterval(pollFeed, 900);
+})();
+</script></body></html>
