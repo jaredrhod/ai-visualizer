@@ -315,8 +315,10 @@ const AV = (() => {
 #avchat .hd{display:flex;align-items:center;gap:10px;padding:14px 16px;
   border-bottom:1px solid #12271c;letter-spacing:.3em;font-size:11px;color:#3ddc84}
 #avchat .hd .sp{flex:1}
-#avchat .hd button{background:none;border:1px solid #1c2f26;color:#5a6a72;
-  font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer}
+#avchat .hd button{background:none;border:1px solid #1d4a31;color:#3ddc84;
+  font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:6px}
+#avchat .hd button svg{width:13px;height:13px;flex:none}
 #avchat .hd button:hover{color:#e8f0f2;border-color:#3ddc84}
 #avchat .hd button.on{color:#e7c368;border-color:#4a3d1e}
 #avchat .log{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
@@ -351,6 +353,13 @@ const AV = (() => {
 #avchattab.unread{color:#e7c368;border-color:#4a3d1e}
 #avchattab:hover{color:#e8f0f2}`;
 
+  // Static markup only; no user data ever goes through innerHTML.
+  const CHAT_ICON = {
+    pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg>`,
+    hide: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/><path d="M20 4v16"/></svg>`,
+  };
+  const btnLabel = (icon, text) => icon + "<span>" + text + "</span>";
+
   function chatInit() {
     const st = document.createElement("style");
     st.textContent = CHAT_CSS;
@@ -359,8 +368,8 @@ const AV = (() => {
     box.id = "avchat";
     box.innerHTML =
       `<div class="hd"><span>COMMS</span><span class="sp"></span>` +
-      `<button class="pin" title="keep the chat bar open">PIN</button>` +
-      `<button class="x" title="hide (T)">HIDE</button></div>` +
+      `<button class="pin" title="keep the chat bar open">${btnLabel(CHAT_ICON.pin, "PIN")}</button>` +
+      `<button class="x" title="hide (T)">${btnLabel(CHAT_ICON.hide, "HIDE")}</button></div>` +
       `<div class="log"></div>` +
       `<div class="askbar"><div class="q"></div>` +
       `<span class="perm"><button data-say="yes">YES</button>` +
@@ -395,7 +404,7 @@ const AV = (() => {
       tab.classList.toggle("show", !open && (unread > 0 || tabHideT !== null));
     }
     function paintPin() {
-      pinBtn.textContent = pinned ? "PINNED" : "PIN";
+      pinBtn.innerHTML = btnLabel(CHAT_ICON.pin, pinned ? "PINNED" : "PIN");
       pinBtn.classList.toggle("on", pinned);
     }
     function setOpen(v) {
