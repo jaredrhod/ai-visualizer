@@ -349,6 +349,13 @@ class Gateway(BaseHTTPRequestHandler):
         if path == "/remote/audio":
             return self._remote_audio()
         if path in POST_EXACT:
+            if path == "/say":
+                # lets backtalk answer on the device the line came from
+                try:
+                    REMOTE.mkdir(parents=True, exist_ok=True)
+                    (REMOTE / "last_phone").write_text(str(time.time()))
+                except OSError:
+                    pass
             return self._proxy("POST", path)
         self._send(b"not found", "text/plain", 404)
 
@@ -385,6 +392,8 @@ class Gateway(BaseHTTPRequestHandler):
         if body[:4] != b"RIFF" or body[8:12] != b"WAVE":
             return self._json({"error": "wav only"}, 415)
         REMOTE_IN.mkdir(parents=True, exist_ok=True)
+        # a spoken line from the phone counts like a typed one: answer there, keep the PC quiet
+        (REMOTE / "last_phone").write_text(str(time.time()))
         name = f"{int(time.time() * 1000):015d}-{secrets.token_hex(3)}.wav"
         tmp = REMOTE_IN / (name + ".part")
         tmp.write_bytes(body)
