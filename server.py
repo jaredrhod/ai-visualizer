@@ -30,15 +30,47 @@ Serves the face gallery at http://127.0.0.1:8790/ and exposes:
   /config  the merged ai-visualizer.json plus the list of installed
            faces, discovered by scanning the faces/ folder. Drop a new
            folder with an index.html into faces/ and it appears in the
-           gallery. That is the whole plugin system.
+           gallery. That is the whole plugin system. Also carries the
+           per-launch chat key the chat bar needs for /say.
+  /feed    the conversation for the chat bar (core.js):
+           {"session", "items": [{id, ts, kind, text}], "ask"}; with
+           ?session=S&since=N only items newer than N come back.
+  /say     POST {"text", "files"?} from the chat bar -> one line in
+           .voice_inbox, which the voice line turns into a typed turn.
+           "files" are paths returned by /upload; they are appended to
+           the text as "[Attached files, read them: ...]".
+  /present the presentation overlay's deck, read-only: the contents of
+           .voice_present/deck.json ({} when nothing is being presented).
+           Written by present.py, drawn over every face by core.js.
+  /present/media/<name>
+           an image (png, jpg, gif, webp) or video (mp4, webm) of the deck,
+           served from .voice_present/media/ with byte-range support.
+           Plain file names only, no paths.
+  /upload  POST one raw file (application/octet-stream, name in the
+           X-File-Name header, max 25 MB) -> saved in .voice_uploads/
+           under the bus folder; answers {"path", "name", "size"}.
+           Same lock as /say. Uploads older than 7 days are pruned.
 
-READ-ONLY on the signal bus. The bus is three tiny files written by a
-voice line (backtalk writes them natively, github.com/jaredrhod/backtalk):
+THE /say LOCK. Anything that can POST to 127.0.0.1 can reach this port,
+including any web page open in the same browser, and a line in the inbox
+is an instruction to the agent. So /say demands all of: a Host header
+naming this server (defeats DNS rebinding), an Origin header naming this
+server (defeats other pages), a JSON body (forces a CORS preflight we
+never answer), and the random chat key minted at every launch, which
+only a page served from here can read out of /config.
+
+ALMOST READ-ONLY on the signal bus: the files written are .voice_inbox
+and the attachments in .voice_uploads/.
+The bus is tiny files written by a voice line (backtalk writes them
+natively, github.com/jaredrhod/backtalk):
 
   .voice_state        idle | listening | thinking | speaking
   .voice_waveform     JSON {ts, samples: [64 floats]} while audio plays
   .voice_loading_pid  exists while the voice line plays a thinking sound
   .voice_alert        optional: non-empty file = attention needed
+  .voice_feed         the conversation lines (read by /feed)
+  .voice_ask          exists while the agent waits on the person
+  .voice_inbox        WRITTEN by /say, consumed by the voice line
 
 Where the bus lives comes from "bus_dir" in ai-visualizer.json (default:
 this folder). Point it at your backtalk folder, or point backtalk's
@@ -56,10 +88,14 @@ Ctrl-C stops.
 import json
 import math
 import mimetypes
+import os
+import re
+import secrets
 import sys
 import threading
 import time
 import webbrowser
+import urllib.parse
 import urllib.request
 import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -107,6 +143,99 @@ PORT = int(CFG.get("port", 8790))
 if "--port" in sys.argv:
     i = sys.argv.index("--port")
     PORT = int(sys.argv[i + 1])
+
+CHAT_KEY = secrets.token_urlsafe(32)
+OUR_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+OUR_ORIGINS = {"http://" + h for h in OUR_HOSTS}
+SAY_MAX_BYTES = 16384
+SAY_MAX_CHARS = 4000
+UPLOAD_MAX_BYTES = 25 * 1024 * 1024
+UPLOAD_MAX_FILES = 10
+UPLOAD_KEEP_S = 7 * 24 * 3600
+UPLOADS = BUS / ".voice_uploads"
+PRESENT = BUS / ".voice_present"
+PRESENT_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}  # no svg: it can carry script
+PRESENT_VIDEO_TYPES = {".mp4", ".webm"}
+PREF_KEYS = ("mute_thinking", "silent")  # UI toggles the voice line reads from .voice_prefs
+PRESENT_AUDIO_TYPES = {".wav"}  # narration clips rendered by present.py
+_inbox_lock = threading.Lock()
+
+
+def read_present():
+    try:
+        deck = json.loads((PRESENT / "deck.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        deck = {}
+    return json.dumps(deck if isinstance(deck, dict) else {}).encode()
+
+
+def read_prefs():
+    try:
+        data = json.loads((BUS / ".voice_prefs").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {k: bool(data.get(k)) for k in PREF_KEYS}
+
+
+def safe_upload_name(raw):
+    # The name is display only; the stored file always gets a fresh,
+    # unguessable prefix, so a name can never point outside UPLOADS.
+    name = urllib.parse.unquote(raw or "").replace("\\", "/").split("/")[-1]
+    name = "".join(c if c.isalnum() or c in "._- " else "_" for c in name)
+    name = name.strip(" .")[:80]
+    return name or "file"
+
+
+def prune_uploads():
+    cutoff = time.time() - UPLOAD_KEEP_S
+    try:
+        for p in UPLOADS.iterdir():
+            if p.is_file() and p.stat().st_mtime < cutoff:
+                p.unlink()
+    except OSError:
+        pass
+
+
+def resolve_upload(path):
+    # Only files /upload itself wrote may be named in a /say.
+    try:
+        p = Path(str(path)).resolve()
+    except (OSError, ValueError):
+        return None
+    root = UPLOADS.resolve()
+    return p if root in p.parents and p.is_file() else None
+
+
+def read_feed(session, since):
+    try:
+        feed = json.loads((BUS / ".voice_feed").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        feed = {}
+    items = feed.get("items") or []
+    sess = str(feed.get("session") or "")
+    if sess and sess == session:
+        items = [it for it in items if int(it.get("id", 0)) > since]
+    try:
+        ask = json.loads((BUS / ".voice_ask").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ask = None
+    return {"session": sess, "items": items, "ask": ask}
+
+
+def append_inbox(text):
+    line = json.dumps({"ts": time.time(), "text": text}) + "\n"
+    with _inbox_lock:
+        # the voice line renames the inbox away to consume it, which can
+        # collide with an open handle on Windows; retry briefly
+        for attempt in range(5):
+            try:
+                with open(BUS / ".voice_inbox", "a", encoding="utf-8") as f:
+                    f.write(line)
+                return
+            except PermissionError:
+                time.sleep(0.05 * (attempt + 1))
+        raise OSError("inbox busy")
 
 
 def list_faces():
@@ -188,18 +317,40 @@ def read_bus():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _host_ok(self):
+        return (self.headers.get("Host") or "").lower() in OUR_HOSTS
+
     def do_GET(self):
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         try:
-            if path == "/state":
+            if not self._host_ok():
+                self._send(b"forbidden", "text/plain", 403)
+            elif path == "/state":
                 self._send(json.dumps(read_bus()).encode(),
                            "application/json")
             elif path == "/config":
                 out = {"name": CFG["name"], "badge": CFG["badge"],
                        "face": CFG["face"],
                        "thinking_sound": bool(CFG["thinking_sound"]),
-                       "faces": list_faces()}
+                       "faces": list_faces(),
+                       "chat": MOCK is None, "chat_key": CHAT_KEY}
                 self._send(json.dumps(out).encode(), "application/json")
+            elif path == "/feed":
+                q = urllib.parse.parse_qs(query)
+                try:
+                    since = int((q.get("since") or ["0"])[0])
+                except ValueError:
+                    since = 0
+                session = (q.get("session") or [""])[0]
+                body = (read_feed(session, since) if MOCK is None
+                        else {"session": "", "items": [], "ask": None})
+                self._send(json.dumps(body).encode(), "application/json")
+            elif path == "/present":
+                self._send(read_present(), "application/json")
+            elif path == "/prefs":
+                self._send(json.dumps(read_prefs()).encode(), "application/json")
+            elif path.startswith("/present/media/"):
+                self._present_media(path[len("/present/media/"):])
             else:
                 self._static(path)
         except ConnectionError:
@@ -220,6 +371,198 @@ class Handler(BaseHTTPRequestHandler):
                 # A real error AND the client already gone. There is nobody
                 # left to tell; saying so twice helps no one.
                 pass
+
+    def do_POST(self):
+        try:
+            path = self.path.split("?")[0]
+            if path == "/upload":
+                self._upload()
+            elif path == "/prefs":
+                self._prefs()
+            else:
+                self._say()
+        except ConnectionError:
+            pass
+        except Exception as e:
+            try:
+                self._send(json.dumps({"error": str(e)}).encode(),
+                           "application/json", 500)
+            except ConnectionError:
+                pass
+
+    def _locked_out(self):
+        # every lock must hold; see THE /say LOCK in the module docstring
+        if (not self._host_ok()
+                or self.headers.get("Origin") not in OUR_ORIGINS
+                or not secrets.compare_digest(
+                    self.headers.get("X-Chat-Key") or "", CHAT_KEY)):
+            self._send(b'{"error":"forbidden"}', "application/json", 403)
+            return True
+        return False
+
+    def _content_length(self):
+        try:
+            return int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return -1
+
+    def _prefs(self):
+        # same locks as /say; a small JSON body of known boolean keys only
+        if self._locked_out():
+            return
+        n = self._content_length()
+        if n <= 0 or n > 1024:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(n))
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            self._send(b'{"error":"bad json"}', "application/json", 400)
+            return
+        prefs = read_prefs()
+        for k in PREF_KEYS:
+            if k in body:
+                prefs[k] = bool(body[k])
+        tmp = BUS / ".voice_prefs.tmp"
+        tmp.write_text(json.dumps(prefs), encoding="utf-8")
+        os.replace(tmp, BUS / ".voice_prefs")
+        self._send(json.dumps(prefs).encode(), "application/json")
+
+    def _upload(self):
+        # One raw file per request. application/octet-stream is not a
+        # CORS-safelisted type, so like /say it forces a preflight we never
+        # answer, on top of the key, Host and Origin locks.
+        if self._locked_out():
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0]
+        if ctype.strip().lower() != "application/octet-stream":
+            self._send(b'{"error":"octet-stream only"}', "application/json", 415)
+            return
+        n = self._content_length()
+        if n <= 0 or n > UPLOAD_MAX_BYTES:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        if MOCK is not None:
+            self._send(b'{"error":"mock mode, no voice line"}',
+                       "application/json", 409)
+            return
+        name = safe_upload_name(self.headers.get("X-File-Name"))
+        UPLOADS.mkdir(parents=True, exist_ok=True)
+        prune_uploads()
+        dest = UPLOADS / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}-{name}"
+        left = n
+        with open(dest, "wb") as f:
+            while left > 0:
+                chunk = self.rfile.read(min(65536, left))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            dest.unlink(missing_ok=True)
+            self._send(b'{"error":"upload cut short"}', "application/json", 400)
+            return
+        self._send(json.dumps({"path": str(dest.resolve()), "name": name,
+                               "size": n}).encode(), "application/json")
+
+    def _say(self):
+        if self.path.split("?")[0] != "/say":
+            self._send(b"not found", "text/plain", 404)
+            return
+        if self._locked_out():
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0]
+        if ctype.strip().lower() != "application/json":
+            self._send(b'{"error":"json only"}', "application/json", 415)
+            return
+        n = self._content_length()
+        if n <= 0 or n > SAY_MAX_BYTES:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(n))
+            text = str(body.get("text") or "")
+            names = body.get("files") or []
+        except (ValueError, AttributeError):
+            self._send(b'{"error":"bad json"}', "application/json", 400)
+            return
+        if not isinstance(names, list) or len(names) > UPLOAD_MAX_FILES:
+            self._send(b'{"error":"bad files"}', "application/json", 400)
+            return
+        files = [resolve_upload(p) for p in names]
+        if any(f is None for f in files):
+            self._send(b'{"error":"unknown file"}', "application/json", 400)
+            return
+        text = " ".join(text.split())
+        if (not text and not files) or len(text) > SAY_MAX_CHARS:
+            self._send(b'{"error":"empty or too long"}',
+                       "application/json", 400)
+            return
+        if MOCK is not None:
+            self._send(b'{"error":"mock mode, no voice line"}',
+                       "application/json", 409)
+            return
+        if files:
+            # The inbox is one line of text, so attachments travel as paths
+            # the agent can open with its own file tools (images included).
+            listed = "; ".join(str(f) for f in files)
+            text = (text + " " if text else "") + f"[Attached files, read them: {listed}]"
+        append_inbox(text)
+        self._send(json.dumps({"ok": True, "text": text}).encode(),
+                   "application/json")
+
+    def _present_media(self, raw):
+        name = urllib.parse.unquote(raw)
+        target = PRESENT / "media" / name
+        if ("/" in name or "\\" in name
+                or target.suffix.lower() not in (PRESENT_IMAGE_TYPES | PRESENT_VIDEO_TYPES | PRESENT_AUDIO_TYPES)
+                or not target.is_file()):
+            self._send(b"not found", "text/plain", 404)
+            return
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        size = target.stat().st_size
+        rng = self.headers.get("Range") or ""
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+        if m and (m.group(1) or m.group(2)):
+            # video elements ask for byte ranges so a clip can seek and start fast
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else size - 1
+            else:
+                start, end = max(0, size - int(m.group(2))), size - 1
+            end = min(end, size - 1)
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            with open(target, "rb") as f:
+                f.seek(start)
+                body = f.read(end - start + 1)
+            self.send_response(206)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        with open(target, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
 
     def _static(self, path):
         if path == "/":
