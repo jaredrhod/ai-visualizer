@@ -810,7 +810,16 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
 #avpresent .dots i.cur{background:#3ddc84}
 #avpresent button{background:none;border:1px solid #1c2f26;color:#5a6a72;
   font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer}
-#avpresent button:hover{color:#e8f0f2;border-color:#3ddc84}`;
+#avpresent button:hover{color:#e8f0f2;border-color:#3ddc84}
+/* portrait phones: sheets fit the width, the footer gets room, taps are big enough */
+@media (max-aspect-ratio:1/1){
+  #avpresent .paper,#avpresent .paper.media{width:88vw;max-height:72vh;padding:26px 30px;gap:10px;
+    background:radial-gradient(ellipse at center,rgba(2,10,6,.95) 60%,rgba(2,10,6,.7) 100%)}
+  #avpresent h2{font-size:18px}
+  #avpresent p,#avpresent li{font-size:16px}
+  #avpresent .ft{width:88vw;bottom:calc(11vh + env(safe-area-inset-bottom));padding:8px 10px;background:rgba(2,10,6,.85);border-radius:6px}
+  #avpresent button{font-size:12px;padding:9px 14px}
+}`;
 
   function presentInit() {
     const st = document.createElement("style");
@@ -821,6 +830,14 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
     root.innerHTML = `<div class="ft"><span class="num"></span>` +
       `<span class="dots"></span><button class="x" title="Esc">CLOSE</button></div>`;
     document.body.appendChild(root);
+    // PC: the phone page has its own resume pill; here it sits on the face itself
+    const resumeBtn = document.createElement("button");
+    resumeBtn.textContent = "\u25B6 RESUME SLIDESHOW";
+    resumeBtn.style.cssText = "display:none;position:fixed;left:50%;bottom:3vh;transform:translateX(-50%);" +
+      `z-index:50;background:rgba(2,10,6,.85);border:1px solid #3ddc84;color:#3ddc84;font:11px ${CHAT_FONT};` +
+      "letter-spacing:.2em;padding:8px 16px;border-radius:4px;cursor:pointer";
+    resumeBtn.addEventListener("click", () => { dismissed = ""; shownKey = ""; resumeBtn.style.display = "none"; });
+    if (Q.get("embed") !== "1") document.body.appendChild(resumeBtn);
     const numEl = root.querySelector(".num");
     const dotsEl = root.querySelector(".dots");
     const papers = new Map();           // slide index -> sheet element
@@ -949,10 +966,18 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
       root.classList.toggle("on", on);
       document.body.classList.toggle("avpresenting", on);
       if (!on) for (const p of papers.values()) setVideo(p, false);
+      // the phone page frames this face: tell it, so it can lift the frame above its own controls
+      if (Q.get("embed") === "1" && parent !== window) parent.postMessage({ avpresent: on }, location.origin);
     }
     function close() { dismissed = deckId; setOn(false); }
     root.querySelector(".x").addEventListener("click", close);
     addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+    // phone page controls: close hides the deck; resume brings it back
+    addEventListener("message", e => {
+      if (e.origin !== location.origin || !e.data) return;
+      if (e.data.avclose) close();
+      if (e.data.avresume) { dismissed = ""; shownKey = ""; }
+    });
 
     async function poll() {
       try {
@@ -960,6 +985,7 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
         const deck = await r.json();
         const slides = Array.isArray(deck.slides) ? deck.slides : [];
         const show = deck.open && slides.length && deck.id !== dismissed;
+        resumeBtn.style.display = deck.open && slides.length && deck.id === dismissed ? "block" : "none";
         if (show) {
           deckId = String(deck.id);
           if (deckId !== builtId) { clearPapers(); builtId = deckId; shownKey = ""; }
@@ -980,11 +1006,153 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
     poll();
   }
 
+  /* ------------------------------- tap to talk ------------------------------ */
+  // Touch devices have no push-to-talk key, so the middle of the canvas is the
+  // button: one tap opens the mic (green glow while live), another closes it.
+  // It also closes itself after 5 s of silence, or after two utterances in a
+  // row that the voice line could not turn into words (/feed shows no "you").
+  function tapTalkInit() {
+    const SILENCE_MS = 5000, END_MS = 1200, ECHO_WAIT_MS = 10000, MAX_MISSES = 2;
+    let live = false, ctx = null, stream = null, src = null, proc = null;
+    let chunks = [], speaking = false, lastVoice = 0, quietT = 0;
+    let awaiting = false, misses = 0, floor = 0.01;
+    const el = document.createElement("div");
+    const size = "min(30vmin,220px)";
+    el.style.cssText =
+      `position:fixed;left:50%;top:50%;width:${size};height:${size};` +
+      "transform:translate(-50%,-50%);border-radius:50%;z-index:40;cursor:pointer;" +
+      "touch-action:manipulation;-webkit-tap-highlight-color:transparent;" +
+      "transition:box-shadow .15s,border-color .3s;border:2px solid transparent";
+    el.title = "tap to talk";
+    document.body.appendChild(el);
+
+    const paint = lvl => {
+      el.style.borderColor = live ? "rgba(61,220,132,.9)" : "transparent";
+      el.style.boxShadow = live
+        ? `0 0 ${20 + 60 * (lvl || 0)}px rgba(61,220,132,${0.45 + 0.4 * (lvl || 0)})`
+        : "none";
+    };
+
+    function wav16k(f32, from) {
+      const r = from / 16000, n = Math.floor(f32.length / r), pcm = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        const a = Math.floor(i * r), b = Math.max(a + 1, Math.min(f32.length, Math.floor((i + 1) * r)));
+        let s = 0; for (let j = a; j < b; j++) s += f32[j];
+        s = Math.max(-1, Math.min(1, s / (b - a)));
+        pcm[i] = s < 0 ? s * 32768 : s * 32767;
+      }
+      const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+      const w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+      w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt ");
+      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+      v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+      w(36, "data"); v.setUint32(40, n * 2, true);
+      new Int16Array(buf, 44).set(pcm);
+      return buf;
+    }
+
+    // mute fully: the tracks stop, so iOS drops its recording indicator too
+    function mute() {
+      live = false; speaking = false; awaiting = false; chunks = [];
+      clearInterval(quietT);
+      try { proc.disconnect(); src.disconnect(); } catch (e) {}
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (ctx) ctx.close().catch(() => {});
+      ctx = stream = src = proc = null;
+      paint(0);
+    }
+
+    async function feedHead() {
+      try {
+        const f = await (await fetch("/feed?session=&since=0", { cache: "no-store" })).json();
+        return { session: f.session || "", id: Math.max(0, ...(f.items || []).map(i => i.id || 0)) };
+      } catch (e) { return { session: "", id: 0 }; }
+    }
+
+    async function sendUtterance(samples, rate) {
+      awaiting = true;
+      const head = await feedHead();
+      let r;
+      try {
+        r = await fetch("/remote/audio", { method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: wav16k(samples, rate) });
+      } catch (e) { r = null; }
+      if (!r || !r.ok) { awaiting = false; if (r && r.status === 401) location.href = "/login"; return; }
+      const until = Date.now() + ECHO_WAIT_MS;
+      let heard = false;
+      while (live && Date.now() < until && !heard) {
+        await new Promise(res => setTimeout(res, 700));
+        try {
+          const f = await (await fetch(
+            `/feed?session=${encodeURIComponent(head.session)}&since=${head.id}`,
+            { cache: "no-store" })).json();
+          heard = (f.items || []).some(i => i.kind === "you" && i.id > head.id);
+        } catch (e) {}
+      }
+      if (!live) return;
+      awaiting = false;
+      if (heard) { misses = 0; lastVoice = Date.now(); }
+      else if (++misses >= MAX_MISSES) mute();
+      else lastVoice = Date.now();   // one retry before giving up
+    }
+
+    async function start() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await ctx.resume();
+      stream = await navigator.mediaDevices.getUserMedia(
+        { audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+      src = ctx.createMediaStreamSource(stream);
+      proc = ctx.createScriptProcessor(4096, 1, 1);
+      const rate = ctx.sampleRate;
+      live = true; misses = 0; chunks = []; speaking = false; awaiting = false;
+      lastVoice = Date.now(); floor = 0.01;
+      proc.onaudioprocess = e => {
+        if (!live) return;
+        const d = new Float32Array(e.inputBuffer.getChannelData(0));
+        let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+        const rms = Math.sqrt(s / d.length);
+        const voiced = rms > Math.max(0.02, floor * 3);
+        if (!voiced) floor = floor * 0.95 + rms * 0.05;
+        paint(Math.min(1, rms * 8));
+        if (awaiting) return;
+        if (voiced) { speaking = true; lastVoice = Date.now(); }
+        if (speaking) {
+          chunks.push(d);
+          if (!voiced && Date.now() - lastVoice > END_MS) {
+            const n = chunks.reduce((a, c) => a + c.length, 0);
+            const all = new Float32Array(n); let o = 0;
+            for (const c of chunks) { all.set(c, o); o += c.length; }
+            chunks = []; speaking = false;
+            if (n > rate * 0.3) sendUtterance(all, rate);
+          }
+        }
+      };
+      src.connect(proc); proc.connect(ctx.destination);
+      paint(0);
+      quietT = setInterval(() => {
+        if (live && !speaking && !awaiting && Date.now() - lastVoice > SILENCE_MS) mute();
+      }, 250);
+    }
+
+    el.addEventListener("click", async () => {
+      try { live ? mute() : await start(); }
+      catch (e) { mute(); }
+    });
+  }
+
   /* ---------------------------------- init --------------------------------- */
   A.init = (opts = {}) => {
-    A._mic = !!opts.mic;
+    // ?embed=1: the face is only a backdrop (phone page), so no mic, chat or sound
+    const EMBED = Q.get("embed") === "1";
+    if (!DEMO && !EMBED && (Q.get("tap") === "1" ||
+        (matchMedia("(pointer:coarse)").matches && !matchMedia("(hover:hover)").matches)))
+      tapTalkInit();
+    A._mic = !!opts.mic && !EMBED;
     if (A._mic && !DEMO) micStart();
-    if (opts.sound !== false) soundInit(); else A._sndWant = false;
+    if (opts.sound !== false && !EMBED) soundInit(); else A._sndWant = false;
     if (DEMO) {
       applyConfig({ name: Q.get("name") || "JARVIS" });
     } else {
@@ -992,7 +1160,10 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
         .then(r => r.json()).then(cfg => {
           applyConfig(cfg);
           A._chatKey = cfg.chat_key || "";
-          if (cfg.chat && opts.chat !== false) { chatInit(); presentInit(); }
+          if (opts.chat !== false && (cfg.chat || EMBED)) {
+            if (!EMBED) chatInit();
+            presentInit();      // the phone page embeds the face and must show decks too
+          }
         })
         .catch(() => applyConfig({}));
     }

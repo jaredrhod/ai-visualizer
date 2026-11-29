@@ -253,7 +253,7 @@ function buildBoard(){
   occ=new Set();traces=[];comps=[];pulses=[];
 
   /* ---- the center chip: horizontal, carries the agent's name ---- */
-  const chW=Math.round(Math.min(W*.235,620*DPR)), chH=Math.round(chW*.30);
+  const chW=Math.round(H>W ? W*.65 : Math.min(W*.235,620*DPR)), chH=Math.round(chW*.30);
   chip={x:W*.5-chW/2, y:H*.5-chH/2, w:chW, h:chH, glow:0, glowIn:0};
   const cx0=Math.floor(chip.x/cell)-1, cy0=Math.floor(chip.y/cell)-1;
   const cx1=Math.ceil((chip.x+chW)/cell)+1, cy1=Math.ceil((chip.y+chH)/cell)+1;

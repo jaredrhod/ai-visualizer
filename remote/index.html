@@ -3,33 +3,80 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Jarvis</title>
 <style>
-  html,body{margin:0;height:100%;background:#02100a;color:#d8ffe8;font-family:system-ui,sans-serif}
-  body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom)}
-  #bar{display:flex;justify-content:space-between;align-items:center;padding:10px 2px;color:#3ddc84;letter-spacing:3px}
-  #bar a{color:#8aa6ff;text-decoration:none;font-size:14px;letter-spacing:0;margin-left:14px}
+  :root{--g:#3ddc84;--bg:#02100a}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;color:#d8ffe8;font-family:system-ui,sans-serif;overflow:hidden}
+  body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom);
+    background:radial-gradient(ellipse at 50% 38%,#0b3a24 0%,#04180f 45%,#010806 100%)}
+  #bar{display:flex;align-items:center;justify-content:space-between;padding:10px 0;color:var(--g);letter-spacing:6px;font-size:15px}
+  #menu{width:44px;height:44px;border:1px solid #1d5c3b;border-radius:12px;background:#06150dcc;color:var(--g);font-size:22px;line-height:1}
+  #bar i{width:44px}
+  #bg{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none}
+  body.show #bg{z-index:6;pointer-events:auto}
+  #deckbar{display:none;position:fixed;left:50%;transform:translateX(-50%);z-index:2;gap:10px;
+    top:calc(env(safe-area-inset-top) + 66px)}
+  body.deck:not(.show) #deckbar{display:flex}
+  #deckbar button{height:40px;padding:0 16px;border-radius:20px;border:1px solid #1d5c3b;background:#06150dcc;
+    color:var(--g);font-size:14px;letter-spacing:1px;backdrop-filter:blur(8px)}
+  #deckbar #stopdeck{color:#ff8a80;border-color:#5c2a2a}
+  #bar,#stage,#tray,#row,#modes{position:relative;z-index:1}
+  #modes{display:flex;justify-content:center;gap:10px;margin:2px 0 4px}
+  #modes button{height:34px;padding:0 14px;border-radius:17px;border:1px solid #1d5c3b;background:#06150dcc;
+    color:var(--g);font-size:12px;letter-spacing:1px;backdrop-filter:blur(8px)}
+  #modes button.on{color:#e7c368;border-color:#6a5420}
+  #modes button,#deckbar button{display:inline-flex;align-items:center;gap:7px}
+  .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  #drawer{z-index:5}
+  #stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-height:0;padding:0 6px 10px}
+  #status{text-align:center;min-height:1.4em;color:#7fc9a0;margin:0 0 8px;font-size:13px;letter-spacing:2px;text-transform:uppercase;text-shadow:0 0 8px #000}
+  #cap{max-height:26vh;overflow-y:auto;text-align:center;font-size:17px;line-height:1.45;color:#d8ffe8;max-width:520px;text-shadow:0 0 8px #000,0 0 14px #000}
+  #tray{display:none;gap:8px;overflow-x:auto;padding:6px 0}
+  #tray.show{display:flex}
+  .chip{position:relative;flex:none;width:64px;height:64px;border-radius:10px;overflow:hidden;border:1px solid #1d5c3b}
+  .chip img{width:100%;height:100%;object-fit:cover}
+  .chip button{position:absolute;top:2px;right:2px;width:22px;height:22px;border:0;border-radius:50%;background:#000a;color:#fff;font-size:14px;line-height:1;padding:0}
+  #row{display:flex;gap:8px;align-items:center;margin:6px 0 12px;padding:6px;border:1px solid #1d5c3b;border-radius:28px;background:#06150dcc;backdrop-filter:blur(8px)}
+  #txt{flex:1;padding:10px 6px;font-size:16px;border:0;outline:0;background:transparent;color:#d8ffe8;min-width:0}
+  #att,#send{flex:none;width:42px;height:42px;border:0;border-radius:50%;font-size:20px;line-height:1;padding:0}
+  #att{background:transparent;color:var(--g)}
+  #send{background:var(--g);color:var(--bg);font-weight:700}
+  #drawer{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom);
+    background:#010a06f2;backdrop-filter:blur(10px);transform:translateX(100%);transition:transform .25s ease}
+  #drawer.open{transform:none}
+  #dbar{display:flex;justify-content:space-between;align-items:center;padding:10px 0;color:var(--g);letter-spacing:4px}
+  #dbar a{color:#8aa6ff;text-decoration:none;font-size:14px;letter-spacing:0;margin-left:14px}
+  #close{width:44px;height:44px;border:1px solid #1d5c3b;border-radius:12px;background:transparent;color:var(--g);font-size:20px}
   #log{flex:1;overflow-y:auto;font-size:16px;line-height:1.4;-webkit-overflow-scrolling:touch}
-  .l{margin:8px 0;padding:8px 12px;border-radius:12px;background:#06150d;border-left:4px solid #3ddc84;white-space:pre-wrap}
+  .l{margin:8px 0;padding:8px 12px;border-radius:12px;background:#06150d;border-left:4px solid var(--g);white-space:pre-wrap}
   .l.you{border-color:#e0b947;background:#14130a}
   .l.sys{border-color:#5a6a72;color:#9ab}
-  #status{text-align:center;min-height:1.4em;color:#9fd;margin:6px 0}
-  #talk{width:100%;padding:26px 0;font-size:22px;border:0;border-radius:18px;background:#3ddc84;color:#02100a;margin:6px 0;touch-action:manipulation}
-  #talk.rec{background:#e05a47;color:#fff}
-  #row{display:flex;gap:8px;margin:6px 0}
-  #txt{flex:1;padding:12px;font-size:16px;border-radius:10px;border:1px solid #3ddc84;background:#06150d;color:#d8ffe8;min-width:0}
-  #send{padding:12px 18px;font-size:16px;border:0;border-radius:10px;background:#3ddc84;color:#02100a}
-  label{font-size:14px;color:#9ab;display:block;margin:4px 0 10px}
+  label{font-size:14px;color:#9ab;display:block;margin:10px 0 14px}
 </style></head><body>
-<div id="bar"><span>JARVIS</span><span><a href="/faces/board/">Face</a><a href="/logout">Log out</a></span></div>
-<div id="log"></div>
-<div id="status">Tap to talk</div>
-<button id="talk">Tap to talk</button>
-<div id="row"><input id="txt" placeholder="or type" autocomplete="off"><button id="send">Send</button></div>
-<label><input type="checkbox" id="here" checked> Speak replies on this device (mutes this computer's speakers)</label>
+<iframe id="bg" src="/faces/board/?embed=1" tabindex="-1" aria-hidden="true"></iframe>
+<div id="bar"><button id="menu" aria-label="Menu">&#9776;</button><span>JARVIS</span><i></i></div>
+<div id="modes"><button id="pThink"></button><button id="pSilent"></button></div>
+<div id="deckbar"><button id="resume"></button><button id="stopdeck"></button></div>
+<div id="stage">
+  <div id="status">Ready</div>
+  <div id="cap"></div>
+</div>
+<div id="tray"></div>
+<div id="row">
+  <button id="att" aria-label="Attach image">&#128206;</button>
+  <input id="txt" placeholder="Talk to Jarvis" autocomplete="off" enterkeyhint="send">
+  <button id="send" aria-label="Send">&#8593;</button>
+</div>
+<input type="file" id="pick" accept="image/*" multiple hidden>
+<div id="drawer">
+  <div id="dbar"><span>CHAT</span><span><a href="/faces/board/">Face</a><a href="/logout">Log out</a><button id="close" aria-label="Close">&#10005;</button></span></div>
+  <div id="log"></div>
+  <label><input type="checkbox" id="here" checked> Speak replies on this device (mutes this computer's speakers)</label>
+</div>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
-const logEl = $("#log"), statusEl = $("#status"), talk = $("#talk");
-let ctx = null, stream = null, proc = null, src = null, chunks = [], rec = false;
+const logEl = $("#log"), statusEl = $("#status"), capEl = $("#cap");
+let staged = [];
 let since = 0, session = "", feedSince = 0, playing = false, queue = [];
 
 function setStatus(t) { statusEl.textContent = t; }
@@ -37,94 +84,169 @@ function addLine(kind, text) {
   const d = document.createElement("div");
   d.className = "l " + kind; d.textContent = text;
   logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
-}
-
-async function ensureCtx() {
-  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state !== "running") await ctx.resume();
-}
-
-function down(buf, from, to) {
-  if (from === to) return buf;
-  const r = from / to, n = Math.floor(buf.length / r), o = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const a = Math.floor(i * r), b = Math.min(buf.length, Math.floor((i + 1) * r));
-    let s = 0; for (let j = a; j < b; j++) s += buf[j];
-    o[i] = s / ((b - a) || 1);
+  if (kind !== "you" && kind !== "sys") {
+    capEl.textContent = text;
+    // silent mode: a new reply opens the chat panel instead of being spoken
+    if (prefs.silent && feedLive && kind === "agent") $("#drawer").classList.add("open");
   }
-  return o;
-}
-function wav16k(f32) {
-  const b = new ArrayBuffer(44 + f32.length * 2), v = new DataView(b);
-  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-  w(0, "RIFF"); v.setUint32(4, 36 + f32.length * 2, true); w(8, "WAVEfmt ");
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
-  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-  w(36, "data"); v.setUint32(40, f32.length * 2, true);
-  for (let i = 0; i < f32.length; i++) {
-    const s = Math.max(-1, Math.min(1, f32[i]));
-    v.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
-  }
-  return b;
 }
 
-async function startRec() {
-  await ensureCtx();
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus("No microphone access here. Use the https address."); return;
-  }
-  stream = stream || await navigator.mediaDevices.getUserMedia(
-    { audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  src = ctx.createMediaStreamSource(stream);
-  proc = ctx.createScriptProcessor(4096, 1, 1);
-  chunks = [];
-  proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-  src.connect(proc); proc.connect(ctx.destination);
-  rec = true; talk.classList.add("rec"); talk.textContent = "Listening, tap to send";
-  setStatus("Listening...");
+// Toggles shared with the voice line through /prefs (PC thinking sound, silent mode)
+const prefs = { mute_thinking: false, silent: false };
+let feedLive = false;   // true once the lines already in the feed have been loaded
+const svg = p => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
+const ICON = {
+  sound: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>'),
+  soundOff: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9l5 6M22 9l-5 6"/>'),
+  bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>'),
+  bellOff: svg('<path d="M6 16V11a6 6 0 0 1 9-5.2M18 11v5l2 2H4"/><path d="M10 21h4M3 3l18 18"/>'),
+  play: svg('<path d="M7 4l13 8-13 8z"/>'),
+  close: svg('<path d="M5 5l14 14M19 5L5 19"/>')
+};
+const setBtn = (el, icon, text) => { el.innerHTML = icon + "<span>" + text + "</span>"; };
+setBtn($("#resume"), ICON.play, "Slideshow");
+setBtn($("#stopdeck"), ICON.close, "Close slideshow");
+function paintPrefs() {
+  setBtn($("#pThink"), prefs.mute_thinking ? ICON.soundOff : ICON.sound, prefs.mute_thinking ? "Thinking sound: off" : "Thinking sound: on");
+  $("#pThink").classList.toggle("on", prefs.mute_thinking);
+  setBtn($("#pSilent"), prefs.silent ? ICON.bellOff : ICON.bell, prefs.silent ? "Silent: on" : "Silent mode");
+  $("#pSilent").classList.toggle("on", prefs.silent);
 }
-
-async function stopRec() {
-  rec = false; talk.classList.remove("rec"); talk.textContent = "Tap to talk";
-  try { src.disconnect(); proc.disconnect(); } catch (e) {}
-  let n = 0; for (const c of chunks) n += c.length;
-  const all = new Float32Array(n); let o = 0;
-  for (const c of chunks) { all.set(c, o); o += c.length; }
-  chunks = [];
-  if (n < ctx.sampleRate * 0.3) { setStatus("Too short"); return; }
-  setStatus("Sending...");
-  const r = await fetch("/remote/audio", { method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: wav16k(down(all, ctx.sampleRate, 16000)) });
-  setStatus(r.ok ? "Thinking..." : "Send failed (" + r.status + ")");
-  if (r.status === 401) location.href = "/login";
+paintPrefs();
+async function setPref(key) {
+  prefs[key] = !prefs[key]; paintPrefs();
+  try {
+    const r = await fetch("/prefs", { method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [key]: prefs[key] }) });
+    if (!r.ok) throw new Error("prefs " + r.status);
+  } catch (e) { prefs[key] = !prefs[key]; paintPrefs(); setStatus("Setting not saved"); }
 }
+async function pollPrefs() {
+  try {
+    const p = await (await fetch("/prefs", { cache: "no-store" })).json();
+    prefs.mute_thinking = !!p.mute_thinking; prefs.silent = !!p.silent; paintPrefs();
+  } catch (e) {}
+}
+$("#pThink").onclick = () => setPref("mute_thinking");
+$("#pSilent").onclick = () => setPref("silent");
 
-talk.addEventListener("click", async () => {
-  try { rec ? await stopRec() : await startRec(); }
-  catch (e) { setStatus("Mic error: " + e.message); rec = false; talk.classList.remove("rec"); }
+$("#menu").onclick = () => $("#drawer").classList.add("open");
+$("#close").onclick = () => $("#drawer").classList.remove("open");
+
+// A media element is not muted by the iPhone silent switch; iOS only lets it
+// play after a tap, so the first touch unlocks it with a silent clip.
+const player = new Audio();
+player.playsInline = true;
+function unlockAudio() {
+  player.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+  player.play().catch(() => {});
+  removeEventListener("touchend", unlockAudio); removeEventListener("click", unlockAudio);
+}
+addEventListener("touchend", unlockAudio); addEventListener("click", unlockAudio);
+
+const MAX_FILES = 10, MAX_BYTES = 25 * 1024 * 1024;
+
+// a deck is showing inside the framed face: lift the frame over the controls so it can be read and closed
+addEventListener("message", e => {
+  if (e.origin === location.origin && e.data && typeof e.data.avpresent === "boolean")
+    document.body.classList.toggle("show", e.data.avpresent);
 });
 
-async function say(text) {
-  if (!text) return;
-  addLine("you", text);
-  await fetch("/say", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }) });
+// Slideshow controls for chat mode. A deck keeps playing (and narrating) while you chat, so:
+// Resume brings the slides back; Close stops the narration here and hides the slides until a new deck.
+let muted = false, deckId = "", closedId = "";
+const bgFrame = $("#bg");
+function tellFace(msg) { try { bgFrame.contentWindow.postMessage(msg, location.origin); } catch (e) {} }
+$("#resume").onclick = () => { muted = false; tellFace({ avresume: true }); };
+$("#stopdeck").onclick = () => {
+  closedId = deckId; muted = true; queue.length = 0;
+  player.pause(); if (player.onended) player.onended();   // frees the playback loop
+  tellFace({ avclose: true });
+  document.body.classList.remove("deck", "show");
+  idle();
+};
+async function pollDeck() {
+  try {
+    const d = await (await fetch("/present", { cache: "no-store" })).json();
+    const open = !!(d.open && Array.isArray(d.slides) && d.slides.length);
+    if (open && String(d.id) !== deckId) { deckId = String(d.id); if (deckId !== closedId) muted = false; }
+    if (!open) muted = false;       // the closed deck has ended: normal replies speak again
+    document.body.classList.toggle("deck", open && deckId !== closedId);
+  } catch (e) {}
 }
-$("#send").addEventListener("click", () => { const t = $("#txt").value.trim(); $("#txt").value = ""; say(t); });
-$("#txt").addEventListener("keydown", e => { if (e.key === "Enter") $("#send").click(); });
 
+function paintTray() {
+  const tray = $("#tray");
+  tray.textContent = "";
+  for (const it of staged) {
+    const c = document.createElement("div"); c.className = "chip";
+    const im = document.createElement("img"); im.src = it.url; c.appendChild(im);
+    const x = document.createElement("button"); x.textContent = "\u00d7";
+    x.onclick = () => { staged.splice(staged.indexOf(it), 1); URL.revokeObjectURL(it.url); paintTray(); };
+    c.appendChild(x); tray.appendChild(c);
+  }
+  tray.classList.toggle("show", staged.length > 0);
+}
+function stage(files) {
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) { setStatus("Images only"); continue; }
+    if (staged.length >= MAX_FILES) { setStatus("Max " + MAX_FILES + " images"); break; }
+    if (f.size > MAX_BYTES) { setStatus("Image too big"); continue; }
+    const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+    const name = `phone-${new Date().toISOString().replace(/[:.]/g, "-")}-${staged.length}.${ext}`;
+    staged.push({ file: f, name, url: URL.createObjectURL(f) });
+  }
+  paintTray();
+}
+
+async function send() {
+  const txt = $("#txt"), text = txt.value.trim(), files = staged.splice(0);
+  if (!text && !files.length) return;
+  txt.value = ""; paintTray(); muted = false;
+  addLine("you", text || "(image)");
+  setStatus("Sending...");
+  try {
+    const paths = [];
+    for (const it of files) {
+      const r = await fetch("/upload", { method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(it.name) },
+        body: it.file });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) throw new Error("upload " + r.status);
+      paths.push((await r.json()).path);
+      URL.revokeObjectURL(it.url);
+    }
+    const r = await fetch("/say", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(files.length ? { text, files: paths } : { text }) });
+    if (!r.ok) throw new Error("say " + r.status);
+    setStatus("Thinking...");
+  } catch (e) { setStatus("Not sent: " + e.message); }
+}
+$("#send").onclick = send;
+$("#txt").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); send(); } });
+$("#txt").addEventListener("paste", e => {
+  const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
+  if (!fs.length) return;
+  if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+  stage(fs);
+});
+$("#att").onclick = () => $("#pick").click();
+$("#pick").onchange = e => { stage([...e.target.files]); e.target.value = ""; };
+
+function idle() { setStatus("Ready"); }
 async function playNext() {
-  if (playing || !queue.length) { if (!playing && !rec) setStatus("Tap to talk"); return; }
-  playing = true; setStatus("Speaking...");
+  if (playing || !queue.length) { if (!playing) { document.body.classList.remove("speak"); idle(); } return; }
+  playing = true; document.body.classList.add("speak"); setStatus("Speaking...");
   const url = queue.shift();
   try {
-    await ensureCtx();
-    const buf = await (await fetch(url)).arrayBuffer();
-    const audio = await ctx.decodeAudioData(buf);
-    const s = ctx.createBufferSource(); s.buffer = audio; s.connect(ctx.destination);
-    await new Promise(res => { s.onended = res; s.start(); });
+    const blob = await (await fetch(url)).blob();
+    const u = URL.createObjectURL(blob);
+    player.src = u;
+    await new Promise((res, rej) => {
+      player.onended = res; player.onerror = rej;
+      player.play().catch(rej);
+    });
+    URL.revokeObjectURL(u);
   } catch (e) { /* skip a bad clip */ }
   playing = false; playNext();
 }
@@ -135,7 +257,7 @@ async function pollOut() {
     const r = await fetch(`/remote/out?since=${since}&hb=${hb}`, { cache: "no-store" });
     if (r.status === 401) { location.href = "/login"; return; }
     const j = await r.json();
-    for (const it of j.items || []) { since = Math.max(since, it.n); if (hb) queue.push(it.url); }
+    for (const it of j.items || []) { since = Math.max(since, it.n); if (hb && !muted) queue.push(it.url); }
     if (queue.length) playNext();
   } catch (e) {}
 }
@@ -150,12 +272,13 @@ async function pollFeed() {
       feedSince = it.id;
       addLine(it.kind || "sys", it.text);
     }
+    feedLive = true;
   } catch (e) {}
 }
 
 (async () => {
   // start "since" at the newest clip so old replies are not replayed
   try { const j = await (await fetch("/remote/out?since=0")).json(); for (const it of j.items || []) since = Math.max(since, it.n); } catch (e) {}
-  setInterval(pollOut, 700); setInterval(pollFeed, 900);
+  setInterval(pollOut, 700); setInterval(pollFeed, 900); setInterval(pollDeck, 1000); setInterval(pollPrefs, 3000); pollPrefs();
 })();
 </script></body></html>
