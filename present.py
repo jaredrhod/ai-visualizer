@@ -2,6 +2,9 @@
 """Drive the presentation overlay that every face can show.
 
   python present.py show deck.json   publish a deck and open it on slide 1
+  python present.py show deck.json --clips   same, plus a narration WAV per slide
+                                     ("audio" field) for the phone page
+  python present.py phone            prints "phone" if the phone page holds the voice, else "pc"
   python present.py goto N           jump to slide N (1-based)
   python present.py next | prev      step through the slides
   python present.py play [LEAD]      advance on a timer so the slides follow
@@ -36,10 +39,13 @@ import time
 import urllib.request
 from pathlib import Path
 
-from server import PRESENT, PRESENT_IMAGE_TYPES, PRESENT_VIDEO_TYPES
+from server import PRESENT, PRESENT_AUDIO_TYPES, PRESENT_IMAGE_TYPES, PRESENT_VIDEO_TYPES
 
 DECK = PRESENT / "deck.json"
 MEDIA = PRESENT / "media"
+HERE = Path(__file__).resolve().parent
+TTS_PYTHON = HERE.parent / "backtalk" / ".venv" / "Scripts" / "python.exe"
+REMOTE = PRESENT.parent / ".voice_remote"
 IMAGE_MAX_BYTES = 10 * 1024 * 1024
 VIDEO_MAX_BYTES = 200 * 1024 * 1024
 END_HOLD_S = 10  # after the last narration, before the overlay fades out
@@ -89,7 +95,41 @@ def import_media(src, allowed, max_bytes):
     return name
 
 
-def show(path):
+def render_clips(slides):
+    """Speak each slide's "say" into a WAV in the media folder and record it
+    as slide["audio"], so a phone can play the right narration per slide."""
+    import subprocess
+    import tempfile
+    jobs = []
+    for s in slides:
+        if str(s.get("say") or "").strip():
+            name = f"{secrets.token_hex(4)}-say.wav"
+            s["audio"] = name
+            jobs.append({"text": str(s["say"]), "out": str(MEDIA / name)})
+    if not jobs:
+        return
+    if not TTS_PYTHON.is_file():
+        raise SystemExit(f"voice python not found: {TTS_PYTHON}")
+    MEDIA.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump(jobs, f)
+    try:
+        subprocess.run([str(TTS_PYTHON), str(HERE / "tts_clips.py"), f.name],
+                       check=True, cwd=str(HERE.parent / "backtalk"))
+    finally:
+        os.unlink(f.name)
+
+
+def phone_has_voice():
+    """Best guess from files: the phone page is live and sent a line in the last 10 minutes."""
+    try:
+        return (time.time() - os.path.getmtime(REMOTE / "active") < 6.0
+                and time.time() - os.path.getmtime(REMOTE / "last_phone") < 600)
+    except OSError:
+        return False
+
+
+def show(path, clips=False):
     deck = json.loads(Path(path).read_text(encoding="utf-8"))
     slides = deck.get("slides")
     if not isinstance(slides, list) or not slides:
@@ -101,6 +141,8 @@ def show(path):
             s["image"] = import_media(str(s["image"]), PRESENT_IMAGE_TYPES, IMAGE_MAX_BYTES)
         if s.get("video"):
             s["video"] = import_media(str(s["video"]), PRESENT_VIDEO_TYPES, VIDEO_MAX_BYTES)
+    if clips:
+        render_clips(slides)
     write_deck({"id": f"{time.time():.3f}", "open": True, "index": 0,
                 "title": str(deck.get("title") or ""), "slides": slides})
     print(f"presenting {len(slides)} slides")
@@ -160,7 +202,9 @@ def play(lead=0.0):
 
 def main(argv):
     if len(argv) >= 2 and argv[0] == "show":
-        show(argv[1])
+        show(argv[1], clips="--clips" in argv[2:])
+    elif argv and argv[0] == "phone":
+        print("phone" if phone_has_voice() else "pc")
     elif argv and argv[0] == "play":
         play(float(argv[1]) if len(argv) > 1 else 0.0)
     elif len(argv) >= 2 and argv[0] == "goto":
