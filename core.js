@@ -378,16 +378,16 @@ const AV = (() => {
     clip: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
     file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
     image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
-  };
-  const ATTACH_MAX_BYTES = 25 * 1024 * 1024;  // server.py UPLOAD_MAX_BYTES
-  const ATTACH_MAX_FILES = 10;                // server.py UPLOAD_MAX_FILES
-
-  // Static markup only; no user data ever goes through innerHTML.
-  const CHAT_ICON = {
+    sound: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>`,
+    soundOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9l5 6M22 9l-5 6"/></svg>`,
+    bell: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>`,
+    bellOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 9-5.2M18 11v5l2 2H4"/><path d="M10 21h4M3 3l18 18"/></svg>`,
     pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg>`,
     hide: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/><path d="M20 4v16"/></svg>`,
   };
   const btnLabel = (icon, text) => icon + "<span>" + text + "</span>";
+  const ATTACH_MAX_BYTES = 25 * 1024 * 1024;  // server.py UPLOAD_MAX_BYTES
+  const ATTACH_MAX_FILES = 10;                // server.py UPLOAD_MAX_FILES
 
   function chatInit() {
     const st = document.createElement("style");
@@ -397,6 +397,8 @@ const AV = (() => {
     box.id = "avchat";
     box.innerHTML =
       `<div class="hd"><span>COMMS</span><span class="sp"></span>` +
+      `<button class="quiet" title="mute the thinking sound">${btnLabel(CHAT_ICON.sound, "THINK SND")}</button>` +
+      `<button class="silent" title="replies in the chat only, not spoken">${btnLabel(CHAT_ICON.bell, "SILENT")}</button>` +
       `<button class="pin" title="keep the chat bar open">${btnLabel(CHAT_ICON.pin, "PIN")}</button>` +
       `<button class="x" title="hide (T)">${btnLabel(CHAT_ICON.hide, "HIDE")}</button></div>` +
       `<div class="log"></div>` +
@@ -429,6 +431,7 @@ const AV = (() => {
     let session = "", since = 0, unread = 0, open = false, hover = false;
     let pinned = false, lastAskTs = null, ask = null, idleSince = null;
     let answeredTs = null;
+    let firstLoad = true;   // lines that were already in the feed when the page opened
     let tabHideT = null;
     const pendings = [];
     try { pinned = localStorage.getItem("av_chat_pin") === "1"; } catch (e) {}
@@ -441,6 +444,36 @@ const AV = (() => {
     function paintPin() {
       pinBtn.innerHTML = btnLabel(CHAT_ICON.pin, pinned ? "PINNED" : "PIN");
       pinBtn.classList.toggle("on", pinned);
+    }
+    // UI toggles shared with the voice line through /prefs
+    const quietBtn = box.querySelector(".quiet"), silentBtn = box.querySelector(".silent");
+    const prefs = { mute_thinking: false, silent: false };
+    function paintPrefs() {
+      quietBtn.innerHTML = btnLabel(prefs.mute_thinking ? CHAT_ICON.soundOff : CHAT_ICON.sound,
+        prefs.mute_thinking ? "THINK SND: OFF" : "THINK SND: ON");
+      quietBtn.classList.toggle("on", prefs.mute_thinking);
+      silentBtn.innerHTML = btnLabel(prefs.silent ? CHAT_ICON.bellOff : CHAT_ICON.bell,
+        prefs.silent ? "SILENT: ON" : "SILENT");
+      silentBtn.classList.toggle("on", prefs.silent);
+    }
+    async function setPref(key) {
+      prefs[key] = !prefs[key];
+      paintPrefs();
+      try {
+        const r = await fetch("/prefs", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-Chat-Key": A._chatKey || "" },
+          body: JSON.stringify({ [key]: prefs[key] }) });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+      } catch (e) { prefs[key] = !prefs[key]; paintPrefs(); }
+    }
+    quietBtn.onclick = () => setPref("mute_thinking");
+    silentBtn.onclick = () => setPref("silent");
+    async function pollPrefs() {
+      try {
+        const p = await (await fetch("/prefs", { cache: "no-store" })).json();
+        prefs.mute_thinking = !!p.mute_thinking; prefs.silent = !!p.silent;
+        paintPrefs();
+      } catch (e) {}
     }
     function setOpen(v) {
       open = v;
@@ -667,9 +700,12 @@ const AV = (() => {
             pendings.splice(i, 1);
           } else {
             addLine(it.kind || "sys", it.text);
+            // silent mode: a reply opens the panel instead of being spoken
+            if (prefs.silent && it.kind === "agent" && !firstLoad) setOpen(true);
           }
           fresh++;
         }
+        firstLoad = false;
         if (fresh) {
           idleSince = null;
           if (!open) { unread += fresh; paintTab(); }
@@ -697,7 +733,7 @@ const AV = (() => {
           pendings.splice(i, 1);
         }
       }
-      const busy = pinned || ask || hover || input.value || staged.length ||
+      const busy = pinned || prefs.silent || ask || hover || input.value || staged.length ||
         document.activeElement === input;
       if (open && !busy) {
         if (idleSince === null) idleSince = now;
@@ -711,6 +747,8 @@ const AV = (() => {
     paintPin();
     paintTab();
     if (pinned) setOpen(true);
+    pollPrefs();
+    setInterval(pollPrefs, 3000);
     poll();
   }
 

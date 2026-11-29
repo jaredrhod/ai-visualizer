@@ -88,6 +88,7 @@ Ctrl-C stops.
 import json
 import math
 import mimetypes
+import os
 import re
 import secrets
 import sys
@@ -155,6 +156,8 @@ UPLOADS = BUS / ".voice_uploads"
 PRESENT = BUS / ".voice_present"
 PRESENT_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}  # no svg: it can carry script
 PRESENT_VIDEO_TYPES = {".mp4", ".webm"}
+PREF_KEYS = ("mute_thinking", "silent")  # UI toggles the voice line reads from .voice_prefs
+PRESENT_AUDIO_TYPES = {".wav"}  # narration clips rendered by present.py
 _inbox_lock = threading.Lock()
 
 
@@ -164,6 +167,15 @@ def read_present():
     except (OSError, ValueError):
         deck = {}
     return json.dumps(deck if isinstance(deck, dict) else {}).encode()
+
+
+def read_prefs():
+    try:
+        data = json.loads((BUS / ".voice_prefs").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {k: bool(data.get(k)) for k in PREF_KEYS}
 
 
 def safe_upload_name(raw):
@@ -335,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(body).encode(), "application/json")
             elif path == "/present":
                 self._send(read_present(), "application/json")
+            elif path == "/prefs":
+                self._send(json.dumps(read_prefs()).encode(), "application/json")
             elif path.startswith("/present/media/"):
                 self._present_media(path[len("/present/media/"):])
             else:
@@ -363,6 +377,8 @@ class Handler(BaseHTTPRequestHandler):
             path = self.path.split("?")[0]
             if path == "/upload":
                 self._upload()
+            elif path == "/prefs":
+                self._prefs()
             else:
                 self._say()
         except ConnectionError:
@@ -389,6 +405,30 @@ class Handler(BaseHTTPRequestHandler):
             return int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return -1
+
+    def _prefs(self):
+        # same locks as /say; a small JSON body of known boolean keys only
+        if self._locked_out():
+            return
+        n = self._content_length()
+        if n <= 0 or n > 1024:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(n))
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            self._send(b'{"error":"bad json"}', "application/json", 400)
+            return
+        prefs = read_prefs()
+        for k in PREF_KEYS:
+            if k in body:
+                prefs[k] = bool(body[k])
+        tmp = BUS / ".voice_prefs.tmp"
+        tmp.write_text(json.dumps(prefs), encoding="utf-8")
+        os.replace(tmp, BUS / ".voice_prefs")
+        self._send(json.dumps(prefs).encode(), "application/json")
 
     def _upload(self):
         # One raw file per request. application/octet-stream is not a
@@ -477,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
         name = urllib.parse.unquote(raw)
         target = PRESENT / "media" / name
         if ("/" in name or "\\" in name
-                or target.suffix.lower() not in (PRESENT_IMAGE_TYPES | PRESENT_VIDEO_TYPES)
+                or target.suffix.lower() not in (PRESENT_IMAGE_TYPES | PRESENT_VIDEO_TYPES | PRESENT_AUDIO_TYPES)
                 or not target.is_file()):
             self._send(b"not found", "text/plain", 404)
             return

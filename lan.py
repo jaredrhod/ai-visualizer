@@ -51,9 +51,9 @@ SAY_MAX_BYTES = 16384
 # config, the scripts and the dot-files of the bus out of reach.
 GET_PREFIXES = ("/faces/", "/assets/")
 GET_EXACT = {"/", "/index.html", "/core.js", "/state", "/config", "/feed",
-             "/present"}
+             "/present", "/prefs"}
 GET_PRESENT_MEDIA = "/present/media/"
-POST_EXACT = {"/say", "/upload"}
+POST_EXACT = {"/say", "/upload", "/prefs"}
 BLOCKED_SUFFIXES = {".py", ".json", ".md", ".bat", ".sh", ".enc", ".example"}
 
 
@@ -319,7 +319,7 @@ class Gateway(BaseHTTPRequestHandler):
                 f"{COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict"})
         if not self._authed():
             if path.startswith("/remote/") or path in GET_EXACT:
-                api = path in ("/state", "/config", "/feed", "/present") \
+                api = path in ("/state", "/config", "/feed", "/present", "/prefs") \
                     or path.startswith("/remote/out")
                 if api:
                     return self._json({"error": "login"}, 401)
