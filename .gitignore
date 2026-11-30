@@ -5,5 +5,14 @@ __pycache__/
 .voice_waveform
 .voice_loading_pid
 .voice_alert
+.voice_feed
+.voice_ask
+.voice_inbox
+.voice_rate_limits
+.voice_uploads/
+.voice_remote/
+# LAN gateway: your password hash, cookie secret and certificate keys
+lan.json
+lan-certs/
 # your personal config, created at setup: never tracked, never touched by updates
 ai-visualizer.json
