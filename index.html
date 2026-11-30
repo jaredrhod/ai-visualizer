@@ -68,7 +68,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <div id="foot">
   Every face rides the same signal bus, so switching faces is just picking a different page.<br>
   <b>DEMO</b> runs a face standalone on a scripted voice turn, no voice line needed.<br>
-  Keys inside a face: <b>F</b> fullscreen · board only: <b>SPACE</b> cinematic flythrough.
+  Keys inside a face: <b>F</b> fullscreen · <b>T</b> chat bar · board only: <b>SPACE</b> cinematic flythrough.
 </div>
 
 <script src="core.js"></script>
@@ -81,7 +81,7 @@ const FALLBACK=[
   {id:"neural",title:"Neural Core",tagline:"A constellation brain: nine labeled color islands, a white crescent, traveling thought-pulses."},
 ];
 let deflt="board";
-AV.init({sound:false});
+AV.init({sound:false, chat:false});
 AV.ready(a=>{
   document.getElementById("who").textContent=a.name.toUpperCase();
   const faces=(a.faces&&a.faces.length)?a.faces:FALLBACK;

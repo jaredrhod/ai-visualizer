@@ -30,15 +30,33 @@ Serves the face gallery at http://127.0.0.1:8790/ and exposes:
   /config  the merged ai-visualizer.json plus the list of installed
            faces, discovered by scanning the faces/ folder. Drop a new
            folder with an index.html into faces/ and it appears in the
-           gallery. That is the whole plugin system.
+           gallery. That is the whole plugin system. Also carries the
+           per-launch chat key the chat bar needs for /say.
+  /feed    the conversation for the chat bar (core.js):
+           {"session", "items": [{id, ts, kind, text}], "ask"}; with
+           ?session=S&since=N only items newer than N come back.
+  /say     POST {"text"} from the chat bar -> one line in .voice_inbox,
+           which the voice line turns into a typed turn.
 
-READ-ONLY on the signal bus. The bus is three tiny files written by a
-voice line (backtalk writes them natively, github.com/jaredrhod/backtalk):
+THE /say LOCK. Anything that can POST to 127.0.0.1 can reach this port,
+including any web page open in the same browser, and a line in the inbox
+is an instruction to the agent. So /say demands all of: a Host header
+naming this server (defeats DNS rebinding), an Origin header naming this
+server (defeats other pages), a JSON body (forces a CORS preflight we
+never answer), and the random chat key minted at every launch, which
+only a page served from here can read out of /config.
+
+ALMOST READ-ONLY on the signal bus: the one file written is .voice_inbox.
+The bus is tiny files written by a voice line (backtalk writes them
+natively, github.com/jaredrhod/backtalk):
 
   .voice_state        idle | listening | thinking | speaking
   .voice_waveform     JSON {ts, samples: [64 floats]} while audio plays
   .voice_loading_pid  exists while the voice line plays a thinking sound
   .voice_alert        optional: non-empty file = attention needed
+  .voice_feed         the conversation lines (read by /feed)
+  .voice_ask          exists while the agent waits on the person
+  .voice_inbox        WRITTEN by /say, consumed by the voice line
 
 Where the bus lives comes from "bus_dir" in ai-visualizer.json (default:
 this folder). Point it at your backtalk folder, or point backtalk's
@@ -56,10 +74,12 @@ Ctrl-C stops.
 import json
 import math
 import mimetypes
+import secrets
 import sys
 import threading
 import time
 import webbrowser
+import urllib.parse
 import urllib.request
 import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -107,6 +127,44 @@ PORT = int(CFG.get("port", 8790))
 if "--port" in sys.argv:
     i = sys.argv.index("--port")
     PORT = int(sys.argv[i + 1])
+
+CHAT_KEY = secrets.token_urlsafe(32)
+OUR_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+OUR_ORIGINS = {"http://" + h for h in OUR_HOSTS}
+SAY_MAX_BYTES = 16384
+SAY_MAX_CHARS = 4000
+_inbox_lock = threading.Lock()
+
+
+def read_feed(session, since):
+    try:
+        feed = json.loads((BUS / ".voice_feed").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        feed = {}
+    items = feed.get("items") or []
+    sess = str(feed.get("session") or "")
+    if sess and sess == session:
+        items = [it for it in items if int(it.get("id", 0)) > since]
+    try:
+        ask = json.loads((BUS / ".voice_ask").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ask = None
+    return {"session": sess, "items": items, "ask": ask}
+
+
+def append_inbox(text):
+    line = json.dumps({"ts": time.time(), "text": text}) + "\n"
+    with _inbox_lock:
+        # the voice line renames the inbox away to consume it, which can
+        # collide with an open handle on Windows; retry briefly
+        for attempt in range(5):
+            try:
+                with open(BUS / ".voice_inbox", "a", encoding="utf-8") as f:
+                    f.write(line)
+                return
+            except PermissionError:
+                time.sleep(0.05 * (attempt + 1))
+        raise OSError("inbox busy")
 
 
 def list_faces():
@@ -188,18 +246,34 @@ def read_bus():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _host_ok(self):
+        return (self.headers.get("Host") or "").lower() in OUR_HOSTS
+
     def do_GET(self):
-        path = self.path.split("?")[0]
+        path, _, query = self.path.partition("?")
         try:
-            if path == "/state":
+            if not self._host_ok():
+                self._send(b"forbidden", "text/plain", 403)
+            elif path == "/state":
                 self._send(json.dumps(read_bus()).encode(),
                            "application/json")
             elif path == "/config":
                 out = {"name": CFG["name"], "badge": CFG["badge"],
                        "face": CFG["face"],
                        "thinking_sound": bool(CFG["thinking_sound"]),
-                       "faces": list_faces()}
+                       "faces": list_faces(),
+                       "chat": MOCK is None, "chat_key": CHAT_KEY}
                 self._send(json.dumps(out).encode(), "application/json")
+            elif path == "/feed":
+                q = urllib.parse.parse_qs(query)
+                try:
+                    since = int((q.get("since") or ["0"])[0])
+                except ValueError:
+                    since = 0
+                session = (q.get("session") or [""])[0]
+                body = (read_feed(session, since) if MOCK is None
+                        else {"session": "", "items": [], "ask": None})
+                self._send(json.dumps(body).encode(), "application/json")
             else:
                 self._static(path)
         except ConnectionError:
@@ -220,6 +294,57 @@ class Handler(BaseHTTPRequestHandler):
                 # A real error AND the client already gone. There is nobody
                 # left to tell; saying so twice helps no one.
                 pass
+
+    def do_POST(self):
+        try:
+            self._say()
+        except ConnectionError:
+            pass
+        except Exception as e:
+            try:
+                self._send(json.dumps({"error": str(e)}).encode(),
+                           "application/json", 500)
+            except ConnectionError:
+                pass
+
+    def _say(self):
+        if self.path.split("?")[0] != "/say":
+            self._send(b"not found", "text/plain", 404)
+            return
+        # every lock must hold; see THE /say LOCK in the module docstring
+        if (not self._host_ok()
+                or self.headers.get("Origin") not in OUR_ORIGINS
+                or not secrets.compare_digest(
+                    self.headers.get("X-Chat-Key") or "", CHAT_KEY)):
+            self._send(b'{"error":"forbidden"}', "application/json", 403)
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0]
+        if ctype.strip().lower() != "application/json":
+            self._send(b'{"error":"json only"}', "application/json", 415)
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n <= 0 or n > SAY_MAX_BYTES:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            text = str(json.loads(self.rfile.read(n)).get("text") or "")
+        except (ValueError, AttributeError):
+            self._send(b'{"error":"bad json"}', "application/json", 400)
+            return
+        text = " ".join(text.split())
+        if not text or len(text) > SAY_MAX_CHARS:
+            self._send(b'{"error":"empty or too long"}',
+                       "application/json", 400)
+            return
+        if MOCK is not None:
+            self._send(b'{"error":"mock mode, no voice line"}',
+                       "application/json", 409)
+            return
+        append_inbox(text)
+        self._send(b'{"ok":true}', "application/json")
 
     def _static(self, path):
         if path == "/":

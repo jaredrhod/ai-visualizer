@@ -35,6 +35,10 @@
      AV.label      the dotted chip label ("J.A.R.V.I.S.")
      AV.badge      optional handle from config ("" by default)
 
+   The chat bar (live mode only): a hidable conversation panel on the
+   right, fed by /feed, opening itself when the voice line is waiting on
+   the person and typing back through /say. AV.init({chat:false}) opts
+   a page out. See "chat bar" below.
    Modes:
      live   served by server.py — rides the real signal bus
      demo   ?demo=1, or the page opened as a plain file — a scripted
@@ -288,6 +292,275 @@ const AV = (() => {
     requestAnimationFrame(loop);
   };
 
+  /* -------------------------------- chat bar ------------------------------- */
+  // The conversation, docked on the right. Live mode only (never in demo or
+  // shot, so screenshots and OBS captures stay clean). It opens by itself
+  // when the voice line says the agent is waiting on you (/feed "ask"),
+  // and hides itself CHAT_IDLE_MS after nothing is pending, unless pinned,
+  // hovered, or you are typing. The COMMS tab, the T key, and the X toggle
+  // it by hand. Every line is rendered with textContent: model output is
+  // never parsed as HTML.
+  const CHAT_IDLE_MS = 8000;
+  const CHAT_POLL_MS = 500;
+  const CHAT_LATE_MS = 8000;      // flag a typed line nobody picked up
+  const CHAT_FORGET_MS = 300000;  // ...but still match it if it lands late
+  const CHAT_FONT = "'SF Mono',Menlo,Consolas,monospace";
+  const CHAT_CSS = `
+#avchat{position:fixed;top:0;right:0;bottom:0;width:clamp(300px,30vw,460px);
+  z-index:60;display:flex;flex-direction:column;background:rgba(2,10,6,.92);
+  border-left:1px solid #1c2f26;backdrop-filter:blur(6px);
+  font:13px/1.5 ${CHAT_FONT};color:#d8e6e0;transform:translateX(100%);
+  transition:transform .35s ease;box-shadow:-12px 0 40px rgba(0,0,0,.5)}
+#avchat.open{transform:none}
+#avchat .hd{display:flex;align-items:center;gap:10px;padding:14px 16px;
+  border-bottom:1px solid #12271c;letter-spacing:.3em;font-size:11px;color:#3ddc84}
+#avchat .hd .sp{flex:1}
+#avchat .hd button{background:none;border:1px solid #1d4a31;color:#3ddc84;
+  font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:6px}
+#avchat .hd button svg{width:13px;height:13px;flex:none}
+#avchat .hd button:hover{color:#e8f0f2;border-color:#3ddc84}
+#avchat .hd button.on{color:#e7c368;border-color:#4a3d1e}
+#avchat .log{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+#avchat .m{max-width:92%;padding:7px 10px;border-radius:5px;white-space:pre-wrap;word-wrap:break-word}
+#avchat .m.you{align-self:flex-end;background:#10261a;border:1px solid #1d4a31;color:#e8f0f2}
+#avchat .m.agent{align-self:flex-start;background:#06150d;border:1px solid #12271c}
+#avchat .m.ask{align-self:flex-start;background:#1f1a0a;border:1px solid #6b5823;color:#f3dc9a}
+#avchat .m.perm,#avchat .m.sys{align-self:center;background:none;color:#5a6a72;
+  font-size:11px;letter-spacing:.12em;padding:0}
+#avchat .m.pending{opacity:.45}
+#avchat .m.lost{opacity:.6;border-color:#6b2323}
+#avchat .askbar{display:none;padding:10px 16px;border-top:1px solid #4a3d1e;
+  background:#1a1508;color:#f3dc9a;font-size:12px}
+#avchat .askbar.show{display:block}
+#avchat .askbar .q{margin-bottom:8px}
+#avchat .askbar button{margin-right:8px;background:#2a2210;border:1px solid #6b5823;
+  color:#f3dc9a;font:11px ${CHAT_FONT};letter-spacing:.2em;padding:4px 12px;
+  border-radius:3px;cursor:pointer}
+#avchat .askbar button:hover{background:#3d3115}
+#avchat .in{display:flex;gap:8px;padding:12px 16px;border-top:1px solid #12271c}
+#avchat textarea{flex:1;resize:none;height:42px;background:#04100a;color:#e8f0f2;
+  border:1px solid #1c2f26;border-radius:4px;padding:8px 10px;font:13px ${CHAT_FONT};outline:none}
+#avchat textarea:focus{border-color:#3ddc84}
+#avchat .in button{background:#0c2416;border:1px solid #1d4a31;color:#3ddc84;
+  font:11px ${CHAT_FONT};letter-spacing:.2em;padding:0 14px;border-radius:4px;cursor:pointer}
+#avchattab{position:fixed;right:0;top:50%;z-index:59;transform:translateY(-50%);
+  writing-mode:vertical-rl;padding:14px 6px;background:rgba(4,16,10,.9);
+  border:1px solid #1c2f26;border-right:none;border-radius:5px 0 0 5px;
+  font:10px ${CHAT_FONT};letter-spacing:.35em;color:#5a6a72;cursor:pointer;
+  opacity:0;pointer-events:none;transition:opacity .4s;user-select:none}
+#avchattab.show{opacity:.8;pointer-events:auto}
+#avchattab.unread{color:#e7c368;border-color:#4a3d1e}
+#avchattab:hover{color:#e8f0f2}`;
+
+  // Static markup only; no user data ever goes through innerHTML.
+  const CHAT_ICON = {
+    pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg>`,
+    hide: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/><path d="M20 4v16"/></svg>`,
+  };
+  const btnLabel = (icon, text) => icon + "<span>" + text + "</span>";
+
+  function chatInit() {
+    const st = document.createElement("style");
+    st.textContent = CHAT_CSS;
+    document.head.appendChild(st);
+    const box = document.createElement("div");
+    box.id = "avchat";
+    box.innerHTML =
+      `<div class="hd"><span>COMMS</span><span class="sp"></span>` +
+      `<button class="pin" title="keep the chat bar open">${btnLabel(CHAT_ICON.pin, "PIN")}</button>` +
+      `<button class="x" title="hide (T)">${btnLabel(CHAT_ICON.hide, "HIDE")}</button></div>` +
+      `<div class="log"></div>` +
+      `<div class="askbar"><div class="q"></div>` +
+      `<span class="perm"><button data-say="yes">YES</button>` +
+      `<button data-say="no">NO</button>` +
+      `<button data-say="details">DETAILS</button></span></div>` +
+      `<div class="in"><textarea></textarea>` +
+      `<button class="send">SEND</button></div>`;
+    document.body.appendChild(box);
+    const tab = document.createElement("div");
+    tab.id = "avchattab";
+    tab.title = "open the chat bar (T)";
+    document.body.appendChild(tab);
+
+    const logEl = box.querySelector(".log");
+    const askEl = box.querySelector(".askbar");
+    const askQ = box.querySelector(".askbar .q");
+    const askPerm = box.querySelector(".askbar .perm");
+    const input = box.querySelector("textarea");
+    const pinBtn = box.querySelector(".pin");
+    input.placeholder = `Type to ${A.name}... (Enter sends)`;
+
+    let session = "", since = 0, unread = 0, open = false, hover = false;
+    let pinned = false, lastAskTs = null, ask = null, idleSince = null;
+    let answeredTs = null;
+    let tabHideT = null;
+    const pendings = [];
+    try { pinned = localStorage.getItem("av_chat_pin") === "1"; } catch (e) {}
+
+    function paintTab() {
+      tab.textContent = unread ? `COMMS  ${unread}` : "COMMS";
+      tab.classList.toggle("unread", unread > 0);
+      tab.classList.toggle("show", !open && (unread > 0 || tabHideT !== null));
+    }
+    function paintPin() {
+      pinBtn.innerHTML = btnLabel(CHAT_ICON.pin, pinned ? "PINNED" : "PIN");
+      pinBtn.classList.toggle("on", pinned);
+    }
+    function setOpen(v) {
+      open = v;
+      box.classList.toggle("open", v);
+      if (v) { unread = 0; idleSince = null; scrollEnd(); }
+      else if (box.contains(document.activeElement)) document.activeElement.blur();
+      paintTab();
+    }
+    function scrollEnd() { logEl.scrollTop = logEl.scrollHeight; }
+    function addLine(kind, text, extra) {
+      const nearEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
+      const d = document.createElement("div");
+      d.className = "m " + kind + (extra ? " " + extra : "");
+      d.textContent = text;
+      logEl.appendChild(d);
+      while (logEl.children.length > 300) logEl.removeChild(logEl.firstChild);
+      if (nearEnd || kind === "you") scrollEnd();
+      return d;
+    }
+
+    async function send(text) {
+      text = text.replace(/\s+/g, " ").trim();
+      if (!text) return;
+      const el = addLine("you", text, "pending");
+      const p = { text, el, t: Date.now() };
+      pendings.push(p);
+      try {
+        const r = await fetch("/say", {
+          method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json",
+                     "X-Chat-Key": A._chatKey || "" },
+          body: JSON.stringify({ text }) });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+      } catch (e) {
+        pendings.splice(pendings.indexOf(p), 1);
+        el.classList.remove("pending"); el.classList.add("lost");
+        addLine("sys", "Not sent (" + e.message + "). Is the face server running?");
+      }
+    }
+
+    // typing must never reach a face's own keys (F, Space, C...)
+    for (const ev of ["keydown", "keyup", "keypress"])
+      box.addEventListener(ev, e => e.stopPropagation());
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const t = input.value; input.value = ""; send(t);
+      } else if (e.key === "Escape") {
+        input.blur();
+      }
+    });
+    box.querySelector(".send").onclick = () => {
+      const t = input.value; input.value = ""; send(t); input.focus();
+    };
+    askEl.addEventListener("click", e => {
+      const s = e.target && e.target.dataset && e.target.dataset.say;
+      // one answer per ask: a double tap must never send "yes" twice
+      if (!s || !ask || answeredTs === ask.ts) return;
+      answeredTs = ask.ts;
+      askPerm.style.display = "none";
+      send(s);
+    });
+    box.querySelector(".x").onclick = () => setOpen(false);
+    pinBtn.onclick = () => {
+      pinned = !pinned;
+      try { localStorage.setItem("av_chat_pin", pinned ? "1" : "0"); } catch (e) {}
+      paintPin();
+    };
+    box.addEventListener("mouseenter", () => { hover = true; });
+    box.addEventListener("mouseleave", () => { hover = false; });
+    tab.onclick = () => setOpen(true);
+    addEventListener("keydown", e => {
+      if ((e.key === "t" || e.key === "T") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();   // or the same keystroke types a "t" into the box
+        setOpen(!open);
+        if (open) input.focus();
+      }
+    });
+    // the tab hides with the rest of the chrome until the mouse moves
+    addEventListener("mousemove", () => {
+      clearTimeout(tabHideT);
+      tabHideT = setTimeout(() => { tabHideT = null; paintTab(); }, 3000);
+      paintTab();
+    });
+
+    async function poll() {
+      try {
+        const r = await fetch(`/feed?session=${encodeURIComponent(session)}&since=${since}`,
+                              { cache: "no-store" });
+        const f = await r.json();
+        if (f.session && f.session !== session) {
+          // a new voice line: start the log over
+          session = f.session; since = 0; logEl.textContent = "";
+        }
+        let fresh = 0;
+        for (const it of f.items || []) {
+          if (!(it.id > since)) continue;
+          since = it.id;
+          const i = it.kind === "you"
+            ? pendings.findIndex(p => p.text === it.text) : -1;
+          if (i >= 0) {
+            // late is fine: a line flagged as not picked up gets un-flagged
+            const p = pendings[i];
+            p.el.classList.remove("pending", "lost");
+            if (p.warn) p.warn.remove();
+            pendings.splice(i, 1);
+          } else {
+            addLine(it.kind || "sys", it.text);
+          }
+          fresh++;
+        }
+        if (fresh) {
+          idleSince = null;
+          if (!open) { unread += fresh; paintTab(); }
+        }
+        ask = f.ask || null;
+        if (ask && ask.ts !== lastAskTs) {
+          lastAskTs = ask.ts;
+          setOpen(true);
+        }
+        askEl.classList.toggle("show", !!ask);
+        if (ask) {
+          askQ.textContent = (ask.kind === "permission" ? "PERMISSION: " : "") + ask.text;
+          askPerm.style.display =
+            ask.kind === "permission" && answeredTs !== ask.ts ? "" : "none";
+        }
+      } catch (e) { /* server gone: try again next tick */ }
+      const now = Date.now();
+      for (let i = pendings.length - 1; i >= 0; i--) {
+        const p = pendings[i];
+        if (!p.warn && now - p.t > CHAT_LATE_MS) {
+          p.el.classList.remove("pending");
+          p.el.classList.add("lost");
+          p.warn = addLine("sys", "Not picked up yet. Is backtalk running?");
+        } else if (now - p.t > CHAT_FORGET_MS) {
+          pendings.splice(i, 1);
+        }
+      }
+      const busy = pinned || ask || hover || input.value ||
+        document.activeElement === input;
+      if (open && !busy) {
+        if (idleSince === null) idleSince = now;
+        else if (now - idleSince > CHAT_IDLE_MS) setOpen(false);
+      } else {
+        idleSince = null;
+      }
+      setTimeout(poll, CHAT_POLL_MS);
+    }
+
+    paintPin();
+    paintTab();
+    if (pinned) setOpen(true);
+    poll();
+  }
+
   /* ---------------------------------- init --------------------------------- */
   A.init = (opts = {}) => {
     A._mic = !!opts.mic;
@@ -297,7 +570,11 @@ const AV = (() => {
       applyConfig({ name: Q.get("name") || "JARVIS" });
     } else {
       fetch("/config", { cache: "no-store" })
-        .then(r => r.json()).then(applyConfig)
+        .then(r => r.json()).then(cfg => {
+          applyConfig(cfg);
+          A._chatKey = cfg.chat_key || "";
+          if (cfg.chat && opts.chat !== false) chatInit();
+        })
         .catch(() => applyConfig({}));
     }
     return A;
