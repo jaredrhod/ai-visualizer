@@ -35,6 +35,10 @@
      AV.label      the dotted chip label ("J.A.R.V.I.S.")
      AV.badge      optional handle from config ("" by default)
 
+   The chat bar (live mode only): a hidable conversation panel on the
+   right, fed by /feed, opening itself when the voice line is waiting on
+   the person and typing back through /say. AV.init({chat:false}) opts
+   a page out. See "chat bar" below.
    Modes:
      live   served by server.py — rides the real signal bus
      demo   ?demo=1, or the page opened as a plain file — a scripted
@@ -288,6 +292,656 @@ const AV = (() => {
     requestAnimationFrame(loop);
   };
 
+  /* -------------------------------- chat bar ------------------------------- */
+  // The conversation, docked on the right. Live mode only (never in demo or
+  // shot, so screenshots and OBS captures stay clean). It opens by itself
+  // when the voice line says the agent is waiting on you (/feed "ask"),
+  // and hides itself CHAT_IDLE_MS after nothing is pending, unless pinned,
+  // hovered, or you are typing. The COMMS tab, the T key, and the X toggle
+  // it by hand. Every line is rendered with textContent: model output is
+  // never parsed as HTML.
+  const CHAT_IDLE_MS = 8000;
+  const CHAT_POLL_MS = 500;
+  const CHAT_LATE_MS = 8000;      // flag a typed line nobody picked up
+  const CHAT_FORGET_MS = 300000;  // ...but still match it if it lands late
+  const CHAT_FONT = "'SF Mono',Menlo,Consolas,monospace";
+  const CHAT_CSS = `
+#avchat{position:fixed;top:0;right:0;bottom:0;width:clamp(300px,30vw,460px);
+  z-index:60;display:flex;flex-direction:column;background:rgba(2,10,6,.92);
+  border-left:1px solid #1c2f26;backdrop-filter:blur(6px);
+  font:13px/1.5 ${CHAT_FONT};color:#d8e6e0;transform:translateX(100%);
+  transition:transform .35s ease;box-shadow:-12px 0 40px rgba(0,0,0,.5)}
+#avchat.open{transform:none}
+#avchat .hd{display:flex;align-items:center;gap:10px;padding:14px 16px;
+  border-bottom:1px solid #12271c;letter-spacing:.3em;font-size:11px;color:#3ddc84}
+#avchat .hd .sp{flex:1}
+#avchat .hd button{background:none;border:1px solid #1d4a31;color:#3ddc84;
+  font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:6px}
+#avchat .hd button svg{width:13px;height:13px;flex:none}
+#avchat .hd button:hover{color:#e8f0f2;border-color:#3ddc84}
+#avchat .hd button.on{color:#e7c368;border-color:#4a3d1e}
+#avchat .log{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+#avchat .m{max-width:92%;padding:7px 10px;border-radius:5px;white-space:pre-wrap;word-wrap:break-word}
+#avchat .m.you{align-self:flex-end;background:#10261a;border:1px solid #1d4a31;color:#e8f0f2}
+#avchat .m.agent{align-self:flex-start;background:#06150d;border:1px solid #12271c}
+#avchat .m.ask{align-self:flex-start;background:#1f1a0a;border:1px solid #6b5823;color:#f3dc9a}
+#avchat .m.perm,#avchat .m.sys{align-self:center;background:none;color:#5a6a72;
+  font-size:11px;letter-spacing:.12em;padding:0}
+#avchat .m.pending{opacity:.45}
+#avchat .m.lost{opacity:.6;border-color:#6b2323}
+#avchat .askbar{display:none;padding:10px 16px;border-top:1px solid #4a3d1e;
+  background:#1a1508;color:#f3dc9a;font-size:12px}
+#avchat .askbar.show{display:block}
+#avchat .askbar .q{margin-bottom:8px}
+#avchat .askbar button{margin-right:8px;background:#2a2210;border:1px solid #6b5823;
+  color:#f3dc9a;font:11px ${CHAT_FONT};letter-spacing:.2em;padding:4px 12px;
+  border-radius:3px;cursor:pointer}
+#avchat .askbar button:hover{background:#3d3115}
+#avchat .in{display:flex;gap:8px;padding:12px 16px;border-top:1px solid #12271c}
+#avchat textarea{flex:1;resize:none;height:42px;background:#04100a;color:#e8f0f2;
+  border:1px solid #1c2f26;border-radius:4px;padding:8px 10px;font:13px ${CHAT_FONT};outline:none}
+#avchat textarea:focus{border-color:#3ddc84}
+#avchat .in button{background:#0c2416;border:1px solid #1d4a31;color:#3ddc84;
+  font:11px ${CHAT_FONT};letter-spacing:.2em;padding:0 14px;border-radius:4px;cursor:pointer}
+#avchat .in button.att{width:42px;padding:0;display:flex;align-items:center;
+  justify-content:center;background:none;border-color:#1c2f26;color:#5a6a72}
+#avchat .in button.att:hover{color:#3ddc84;border-color:#3ddc84}
+#avchat .in button.att svg{width:18px;height:18px}
+#avchat .tray{display:none;flex-wrap:wrap;gap:6px;padding:10px 16px 0;
+  border-top:1px solid #12271c}
+#avchat .tray.show{display:flex}
+#avchat .tray + .in{border-top:none}
+#avchat .chip{display:flex;align-items:center;gap:6px;max-width:100%;background:#06150d;
+  border:1px solid #1d4a31;border-radius:4px;padding:3px 4px 3px 6px;font-size:11px}
+#avchat .chip img{width:28px;height:28px;object-fit:cover;border-radius:3px;flex:none}
+#avchat .chip svg{width:16px;height:16px;color:#3ddc84;flex:none}
+#avchat .chip .nm{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#avchat .chip .sz{color:#5a6a72}
+#avchat .chip button{background:none;border:none;color:#5a6a72;cursor:pointer;
+  font:14px ${CHAT_FONT};padding:0 3px;line-height:1}
+#avchat .chip button:hover{color:#e86a6a}
+#avchat .m .files{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#avchat .m .files img{max-width:150px;max-height:110px;border-radius:3px;border:1px solid #1d4a31}
+#avchat .m .files .chip{background:none}
+#avchat.drop{box-shadow:inset 0 0 0 2px #3ddc84,-12px 0 40px rgba(0,0,0,.5)}
+#avchattab{position:fixed;right:0;top:50%;z-index:59;transform:translateY(-50%);
+  writing-mode:vertical-rl;padding:14px 6px;background:rgba(4,16,10,.9);
+  border:1px solid #1c2f26;border-right:none;border-radius:5px 0 0 5px;
+  font:10px ${CHAT_FONT};letter-spacing:.35em;color:#5a6a72;cursor:pointer;
+  opacity:0;pointer-events:none;transition:opacity .4s;user-select:none}
+#avchattab.show{opacity:.8;pointer-events:auto}
+#avchattab.unread{color:#e7c368;border-color:#4a3d1e}
+#avchattab:hover{color:#e8f0f2}`;
+  // Static markup only; no user data ever goes through innerHTML.
+  const CHAT_ICON = {
+    clip: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+    file: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+    image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
+  };
+  const ATTACH_MAX_BYTES = 25 * 1024 * 1024;  // server.py UPLOAD_MAX_BYTES
+  const ATTACH_MAX_FILES = 10;                // server.py UPLOAD_MAX_FILES
+
+  // Static markup only; no user data ever goes through innerHTML.
+  const CHAT_ICON = {
+    pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg>`,
+    hide: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/><path d="M20 4v16"/></svg>`,
+  };
+  const btnLabel = (icon, text) => icon + "<span>" + text + "</span>";
+
+  function chatInit() {
+    const st = document.createElement("style");
+    st.textContent = CHAT_CSS;
+    document.head.appendChild(st);
+    const box = document.createElement("div");
+    box.id = "avchat";
+    box.innerHTML =
+      `<div class="hd"><span>COMMS</span><span class="sp"></span>` +
+      `<button class="pin" title="keep the chat bar open">${btnLabel(CHAT_ICON.pin, "PIN")}</button>` +
+      `<button class="x" title="hide (T)">${btnLabel(CHAT_ICON.hide, "HIDE")}</button></div>` +
+      `<div class="log"></div>` +
+      `<div class="askbar"><div class="q"></div>` +
+      `<span class="perm"><button data-say="yes">YES</button>` +
+      `<button data-say="no">NO</button>` +
+      `<button data-say="details">DETAILS</button></span></div>` +
+      `<div class="tray"></div>` +
+      `<div class="in"><button class="att" title="attach files (or paste / drop them here)">${CHAT_ICON.clip}</button>` +
+      `<input type="file" multiple hidden>` +
+      `<textarea></textarea>` +
+      `<button class="send">SEND</button></div>`;
+    document.body.appendChild(box);
+    const tab = document.createElement("div");
+    tab.id = "avchattab";
+    tab.title = "open the chat bar (T)";
+    document.body.appendChild(tab);
+
+    const logEl = box.querySelector(".log");
+    const askEl = box.querySelector(".askbar");
+    const askQ = box.querySelector(".askbar .q");
+    const askPerm = box.querySelector(".askbar .perm");
+    const input = box.querySelector("textarea");
+    const pinBtn = box.querySelector(".pin");
+    const trayEl = box.querySelector(".tray");
+    const picker = box.querySelector("input[type=file]");
+    input.placeholder = `Type to ${A.name}... (Enter sends, paste or drop files)`;
+    const staged = [];   // {file, name, url} waiting for the next send
+
+    let session = "", since = 0, unread = 0, open = false, hover = false;
+    let pinned = false, lastAskTs = null, ask = null, idleSince = null;
+    let answeredTs = null;
+    let tabHideT = null;
+    const pendings = [];
+    try { pinned = localStorage.getItem("av_chat_pin") === "1"; } catch (e) {}
+
+    function paintTab() {
+      tab.textContent = unread ? `COMMS  ${unread}` : "COMMS";
+      tab.classList.toggle("unread", unread > 0);
+      tab.classList.toggle("show", !open && (unread > 0 || tabHideT !== null));
+    }
+    function paintPin() {
+      pinBtn.innerHTML = btnLabel(CHAT_ICON.pin, pinned ? "PINNED" : "PIN");
+      pinBtn.classList.toggle("on", pinned);
+    }
+    function setOpen(v) {
+      open = v;
+      box.classList.toggle("open", v);
+      if (v) { unread = 0; idleSince = null; scrollEnd(); }
+      else if (box.contains(document.activeElement)) document.activeElement.blur();
+      paintTab();
+    }
+    function scrollEnd() { logEl.scrollTop = logEl.scrollHeight; }
+    function addLine(kind, text, extra) {
+      const nearEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
+      const d = document.createElement("div");
+      d.className = "m " + kind + (extra ? " " + extra : "");
+      d.textContent = text;
+      logEl.appendChild(d);
+      while (logEl.children.length > 300) logEl.removeChild(logEl.firstChild);
+      if (nearEnd || kind === "you") scrollEnd();
+      return d;
+    }
+
+    /* ---- attachments: paperclip, paste and drop all land in `staged` ---- */
+    function fmtSize(n) {
+      return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB"
+        : (n / 1048576).toFixed(1) + " MB";
+    }
+    function fileChip(item, onRemove) {
+      const c = document.createElement("div");
+      c.className = "chip";
+      c.title = item.name;
+      if (item.url) {
+        const img = document.createElement("img");
+        img.src = item.url; img.alt = "";
+        c.appendChild(img);
+      } else {
+        const ic = document.createElement("span");
+        ic.innerHTML = CHAT_ICON.file;
+        c.appendChild(ic.firstChild);
+      }
+      const nm = document.createElement("span");
+      nm.className = "nm"; nm.textContent = item.name;
+      const sz = document.createElement("span");
+      sz.className = "sz"; sz.textContent = fmtSize(item.file.size);
+      c.append(nm, sz);
+      if (onRemove) {
+        const x = document.createElement("button");
+        x.textContent = "\u00d7"; x.title = "remove";
+        x.onclick = onRemove;
+        c.appendChild(x);
+      }
+      return c;
+    }
+    function paintTray() {
+      trayEl.textContent = "";
+      for (const item of staged) {
+        trayEl.appendChild(fileChip(item, () => {
+          staged.splice(staged.indexOf(item), 1);
+          if (item.url) URL.revokeObjectURL(item.url);
+          paintTray();
+        }));
+      }
+      trayEl.classList.toggle("show", staged.length > 0);
+    }
+    function stage(files) {
+      for (const f of files) {
+        if (staged.length >= ATTACH_MAX_FILES) {
+          addLine("sys", `At most ${ATTACH_MAX_FILES} files per message.`); break;
+        }
+        if (f.size > ATTACH_MAX_BYTES) {
+          addLine("sys", `${f.name || "file"} is ${fmtSize(f.size)}; the limit is ${fmtSize(ATTACH_MAX_BYTES)}.`);
+          continue;
+        }
+        // a pasted screenshot arrives nameless (or as "image.png")
+        let name = f.name && f.name !== "image.png" ? f.name : "";
+        if (!name) {
+          const ext = (f.type.split("/")[1] || "bin").replace("jpeg", "jpg");
+          name = `pasted-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`;
+        }
+        const url = f.type.startsWith("image/") ? URL.createObjectURL(f) : null;
+        staged.push({ file: f, name, url });
+      }
+      paintTray();
+      input.focus();
+    }
+    async function upload(item) {
+      const r = await fetch("/upload", {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/octet-stream",
+                   "X-Chat-Key": A._chatKey || "",
+                   "X-File-Name": encodeURIComponent(item.name) },
+        body: item.file });
+      if (!r.ok) throw new Error(`upload of ${item.name}: HTTP ${r.status}`);
+      return (await r.json()).path;
+    }
+
+    async function send(text, withFiles = true) {
+      text = text.replace(/\s+/g, " ").trim();
+      const files = withFiles ? staged.splice(0) : [];
+      if (!text && !files.length) return;
+      paintTray();
+      const el = addLine("you", text, "pending");
+      if (files.length) {
+        const row = document.createElement("div");
+        row.className = "files";
+        for (const item of files) row.appendChild(fileChip(item));
+        el.appendChild(row);
+        scrollEnd();
+      }
+      // the "not picked up" clock starts once uploads are done
+      const p = { text, el, t: files.length ? Infinity : Date.now() };
+      pendings.push(p);
+      try {
+        const paths = [];
+        for (const item of files) paths.push(await upload(item));
+        const r = await fetch("/say", {
+          method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json",
+                     "X-Chat-Key": A._chatKey || "" },
+          body: JSON.stringify({ text, files: paths }) });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        // the feed echoes the line as the server wrote it, file paths included
+        const j = await r.json().catch(() => ({}));
+        if (j.text) p.text = j.text;
+        p.t = Date.now();
+      } catch (e) {
+        pendings.splice(pendings.indexOf(p), 1);
+        el.classList.remove("pending"); el.classList.add("lost");
+        addLine("sys", "Not sent (" + e.message + "). Is the face server running?");
+      }
+    }
+
+    // typing must never reach a face's own keys (F, Space, C...)
+    for (const ev of ["keydown", "keyup", "keypress"])
+      box.addEventListener(ev, e => e.stopPropagation());
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const t = input.value; input.value = ""; send(t);
+      } else if (e.key === "Escape") {
+        input.blur();
+      }
+    });
+    box.querySelector(".send").onclick = () => {
+      const t = input.value; input.value = ""; send(t); input.focus();
+    };
+    box.querySelector(".att").onclick = () => picker.click();
+    picker.onchange = () => { stage([...picker.files]); picker.value = ""; };
+    box.addEventListener("paste", e => {
+      const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+      if (!files.length) return;
+      // a file copied in Explorer or a screenshot: attach it. When the
+      // clipboard also carries text (e.g. cells from Excel), let the text
+      // paste as well.
+      if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+      stage(files);
+    });
+    let dragDepth = 0;
+    box.addEventListener("dragenter", e => {
+      if (![...e.dataTransfer.types].includes("Files")) return;
+      e.preventDefault(); dragDepth++; box.classList.add("drop");
+    });
+    box.addEventListener("dragover", e => {
+      if ([...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    });
+    box.addEventListener("dragleave", () => {
+      if (--dragDepth <= 0) { dragDepth = 0; box.classList.remove("drop"); }
+    });
+    box.addEventListener("drop", e => {
+      dragDepth = 0; box.classList.remove("drop");
+      if (!e.dataTransfer.files.length) return;
+      e.preventDefault();
+      stage([...e.dataTransfer.files]);
+    });
+    askEl.addEventListener("click", e => {
+      const s = e.target && e.target.dataset && e.target.dataset.say;
+      // one answer per ask: a double tap must never send "yes" twice
+      if (!s || !ask || answeredTs === ask.ts) return;
+      answeredTs = ask.ts;
+      askPerm.style.display = "none";
+      send(s, false);
+    });
+    box.querySelector(".x").onclick = () => setOpen(false);
+    pinBtn.onclick = () => {
+      pinned = !pinned;
+      try { localStorage.setItem("av_chat_pin", pinned ? "1" : "0"); } catch (e) {}
+      paintPin();
+    };
+    box.addEventListener("mouseenter", () => { hover = true; });
+    box.addEventListener("mouseleave", () => { hover = false; });
+    tab.onclick = () => setOpen(true);
+    addEventListener("keydown", e => {
+      if ((e.key === "t" || e.key === "T") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();   // or the same keystroke types a "t" into the box
+        setOpen(!open);
+        if (open) input.focus();
+      }
+    });
+    // the tab hides with the rest of the chrome until the mouse moves
+    addEventListener("mousemove", () => {
+      clearTimeout(tabHideT);
+      tabHideT = setTimeout(() => { tabHideT = null; paintTab(); }, 3000);
+      paintTab();
+    });
+
+    async function poll() {
+      try {
+        const r = await fetch(`/feed?session=${encodeURIComponent(session)}&since=${since}`,
+                              { cache: "no-store" });
+        const f = await r.json();
+        if (f.session && f.session !== session) {
+          // a new voice line: start the log over
+          session = f.session; since = 0; logEl.textContent = "";
+        }
+        let fresh = 0;
+        for (const it of f.items || []) {
+          if (!(it.id > since)) continue;
+          since = it.id;
+          const i = it.kind === "you"
+            ? pendings.findIndex(p => p.text === it.text) : -1;
+          if (i >= 0) {
+            // late is fine: a line flagged as not picked up gets un-flagged
+            const p = pendings[i];
+            p.el.classList.remove("pending", "lost");
+            if (p.warn) p.warn.remove();
+            pendings.splice(i, 1);
+          } else {
+            addLine(it.kind || "sys", it.text);
+          }
+          fresh++;
+        }
+        if (fresh) {
+          idleSince = null;
+          if (!open) { unread += fresh; paintTab(); }
+        }
+        ask = f.ask || null;
+        if (ask && ask.ts !== lastAskTs) {
+          lastAskTs = ask.ts;
+          setOpen(true);
+        }
+        askEl.classList.toggle("show", !!ask);
+        if (ask) {
+          askQ.textContent = (ask.kind === "permission" ? "PERMISSION: " : "") + ask.text;
+          askPerm.style.display =
+            ask.kind === "permission" && answeredTs !== ask.ts ? "" : "none";
+        }
+      } catch (e) { /* server gone: try again next tick */ }
+      const now = Date.now();
+      for (let i = pendings.length - 1; i >= 0; i--) {
+        const p = pendings[i];
+        if (!p.warn && now - p.t > CHAT_LATE_MS) {
+          p.el.classList.remove("pending");
+          p.el.classList.add("lost");
+          p.warn = addLine("sys", "Not picked up yet. Is backtalk running?");
+        } else if (now - p.t > CHAT_FORGET_MS) {
+          pendings.splice(i, 1);
+        }
+      }
+      const busy = pinned || ask || hover || input.value || staged.length ||
+        document.activeElement === input;
+      if (open && !busy) {
+        if (idleSince === null) idleSince = now;
+        else if (now - idleSince > CHAT_IDLE_MS) setOpen(false);
+      } else {
+        idleSince = null;
+      }
+      setTimeout(poll, CHAT_POLL_MS);
+    }
+
+    paintPin();
+    paintTab();
+    if (pinned) setOpen(true);
+    poll();
+  }
+
+  /* ------------------------------ presentation ----------------------------- */
+  // A deck published by present.py (served read-only at /present) is drawn
+  // over whichever face is running, so the agent can show things while it
+  // talks. Everything is rendered with textContent / img.src: deck text is
+  // never parsed as HTML. Esc or the close button hides the deck until a new
+  // one is published.
+  const PRESENT_POLL_MS = 700;
+  const PRESENT_CSS = `
+@property --avf{syntax:'<percentage>';inherits:false;initial-value:100%}
+/* the face's canvas, so it can step aside while a deck is showing */
+canvas#stage{transition:transform .8s ease,--avf .8s ease;transform-origin:0 100%;
+  -webkit-mask-image:radial-gradient(ellipse farthest-corner at 50% 50%,#000 var(--avf),transparent calc(var(--avf) + 25%));
+  mask-image:radial-gradient(ellipse farthest-corner at 50% 50%,#000 var(--avf),transparent calc(var(--avf) + 25%))}
+body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
+#avpresent{position:fixed;inset:0;z-index:55;pointer-events:none;opacity:0;
+  overflow:hidden;transition:opacity .6s ease;
+  font:15px/1.55 ${CHAT_FONT};color:#d8e6e0}
+#avpresent.on{opacity:1}
+/* each slide is a sheet on the table: the newest sits in the middle, the
+   older ones rest around the edges, tilted and skewed like loose papers.
+   Position, tilt and scale come from CSS variables set per sheet. */
+#avpresent .paper{position:absolute;left:50%;top:50%;width:clamp(380px,46vw,780px);
+  max-height:86vh;overflow:hidden;display:flex;flex-direction:column;gap:12px;
+  box-sizing:border-box;padding:40px 56px;
+  background:radial-gradient(ellipse at center,rgba(2,10,6,.9) 55%,rgba(2,10,6,.55) 100%);
+  transform:translate(-50%,-50%) translate(var(--x,0),var(--y,0))
+    rotate(var(--r,0deg)) skewX(var(--k,0deg)) scale(var(--s,1));
+  transition:transform 1s cubic-bezier(.2,.8,.2,1),opacity .8s ease,filter .8s ease;
+  /* feathered edges: the sheet melts into the face behind it */
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 9%,#000 91%,transparent),
+    linear-gradient(to bottom,transparent,#000 9%,#000 91%,transparent);
+  -webkit-mask-composite:source-in;
+  mask-image:linear-gradient(to right,transparent,#000 9%,#000 91%,transparent),
+    linear-gradient(to bottom,transparent,#000 9%,#000 91%,transparent);
+  mask-composite:intersect}
+#avpresent .paper.media{width:clamp(380px,80vw,1700px);max-height:96vh;padding:2.5vh 3vw}
+#avpresent .paper.rest{opacity:.8;filter:brightness(.75)}
+#avpresent .paper.gone{opacity:0}
+#avpresent h2{margin:0;font:600 22px ${CHAT_FONT};letter-spacing:.14em;color:#3ddc84}
+#avpresent p{margin:0;white-space:pre-wrap}
+#avpresent ul{margin:0;padding-left:20px}
+#avpresent li{margin:4px 0}
+#avpresent img,#avpresent video{max-width:100%;max-height:80vh;object-fit:contain;align-self:center;
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 6%,#000 94%,transparent),
+    linear-gradient(to bottom,transparent,#000 6%,#000 94%,transparent);
+  -webkit-mask-composite:source-in;
+  mask-image:linear-gradient(to right,transparent,#000 6%,#000 94%,transparent),
+    linear-gradient(to bottom,transparent,#000 6%,#000 94%,transparent);
+  mask-composite:intersect}
+#avpresent .src{font-size:10px;letter-spacing:.25em;color:#5a6a72}
+#avpresent .ft{position:absolute;left:50%;bottom:2.5vh;transform:translateX(-50%);
+  width:min(420px,38vw);pointer-events:auto;display:flex;align-items:center;gap:12px;
+  font-size:11px;letter-spacing:.2em;color:#5a6a72}
+#avpresent .dots{display:flex;gap:6px;flex:1}
+#avpresent .dots i{width:7px;height:7px;border-radius:50%;background:#12271c}
+#avpresent .dots i.cur{background:#3ddc84}
+#avpresent button{background:none;border:1px solid #1c2f26;color:#5a6a72;
+  font:10px ${CHAT_FONT};letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer}
+#avpresent button:hover{color:#e8f0f2;border-color:#3ddc84}`;
+
+  function presentInit() {
+    const st = document.createElement("style");
+    st.textContent = PRESENT_CSS;
+    document.head.appendChild(st);
+    const root = document.createElement("div");
+    root.id = "avpresent";
+    root.innerHTML = `<div class="ft"><span class="num"></span>` +
+      `<span class="dots"></span><button class="x" title="Esc">CLOSE</button></div>`;
+    document.body.appendChild(root);
+    const numEl = root.querySelector(".num");
+    const dotsEl = root.querySelector(".dots");
+    const papers = new Map();           // slide index -> sheet element
+    let deckId = "", builtId = "", shownKey = "", dismissed = "";
+
+    function el(tag, text) {
+      const e = document.createElement(tag);
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+
+    // Stable pseudo-random numbers per sheet, so a sheet always rests in
+    // the same spot and never jumps when a newer one arrives.
+    function rnd(seed, salt) {
+      let h = 2166136261;
+      for (const c of seed + ":" + salt) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+      return ((h >>> 0) % 10000) / 10000;
+    }
+    // Rest spots (vw, vh from the middle). The bottom-left corner is left
+    // clear: that is where the listener sits during a presentation.
+    const SPOTS = [[-31, -20], [31, -16], [-34, 6], [34, 14], [-20, -33],
+                   [22, -34], [37, -2], [-37, -6]];
+
+    function buildPaper(s) {
+      const p = el("div");
+      p.className = "paper" + (s.image || s.video ? " media" : "");
+      if (s.title) p.appendChild(el("h2", String(s.title)));
+      if (s.image) {
+        const img = el("img");
+        img.alt = String(s.title || "");
+        img.src = "/present/media/" + encodeURIComponent(String(s.image));
+        p.appendChild(img);
+      }
+      if (s.video) {
+        const v = el("video");
+        v.src = "/present/media/" + encodeURIComponent(String(s.video));
+        v.loop = true;
+        v.playsInline = true;
+        v.muted = !s.sound;
+        v.dataset.sound = s.sound ? "1" : "";
+        p.appendChild(v);
+      }
+      if (s.text) p.appendChild(el("p", String(s.text)));
+      if (Array.isArray(s.bullets) && s.bullets.length) {
+        const ul = el("ul");
+        for (const b of s.bullets) ul.appendChild(el("li", String(b)));
+        p.appendChild(ul);
+      }
+      if (s.source) p.appendChild(el("div", "SOURCE: " + String(s.source))).className = "src";
+      return p;
+    }
+
+    function setVideo(p, current) {
+      const v = p.querySelector("video");
+      if (!v) return;
+      if (!current) { v.pause(); v.muted = true; return; }
+      v.muted = !v.dataset.sound;
+      v.play().catch(() => {          // the browser refuses sound until the page was clicked
+        v.muted = true;
+        v.play().catch(() => {});
+      });
+    }
+
+    function layout(deck) {
+      const slides = deck.slides, cur = deck.index;
+      for (const [i, p] of papers) {
+        if (i > cur) {
+          p.classList.add("gone");
+          setVideo(p, false);
+          setTimeout(() => p.remove(), 900);
+          papers.delete(i);
+        }
+      }
+      for (let i = 0; i <= cur; i++) {
+        let p = papers.get(i);
+        let fresh = false;
+        if (!p) {
+          p = buildPaper(slides[i] || {});
+          p.style.opacity = "0";
+          p.style.setProperty("--s", ".82");
+          root.appendChild(p);
+          papers.set(i, p);
+          fresh = true;
+        }
+        const isCur = i === cur;
+        const seed = builtId + ":" + i;
+        const spot = SPOTS[i % SPOTS.length];
+        const tilt = (rnd(seed, "r") * 16 - 8) || 4;
+        const set = (x, y, r, k, s) => {
+          p.style.setProperty("--x", x);
+          p.style.setProperty("--y", y);
+          p.style.setProperty("--r", r + "deg");
+          p.style.setProperty("--k", k + "deg");
+          p.style.setProperty("--s", s);
+        };
+        const apply = () => {
+          p.style.opacity = "";
+          p.style.zIndex = isCur ? 1000 : i;
+          p.classList.toggle("rest", !isCur);
+          if (isCur) {
+            set("0", "0", (tilt / 8).toFixed(2), 0, 1);
+          } else {
+            set((spot[0] + rnd(seed, "x") * 4 - 2) + "vw",
+                (spot[1] + rnd(seed, "y") * 4 - 2) + "vh",
+                (Math.abs(tilt) < 2 ? 3 * Math.sign(tilt || 1) : tilt).toFixed(1),
+                (rnd(seed, "k") * 6 - 3).toFixed(1),
+                (0.5 + rnd(seed, "s") * 0.08).toFixed(2));
+          }
+          setVideo(p, isCur);
+        };
+        if (fresh) requestAnimationFrame(() => requestAnimationFrame(apply));
+        else apply();
+      }
+      numEl.textContent = `${cur + 1} / ${slides.length}`;
+      dotsEl.replaceChildren();
+      for (let k = 0; k < slides.length; k++)
+        dotsEl.appendChild(el("i")).className = k === cur ? "cur" : "";
+    }
+
+    function clearPapers() {
+      for (const p of papers.values()) { setVideo(p, false); p.remove(); }
+      papers.clear();
+    }
+
+    function setOn(on) {
+      root.classList.toggle("on", on);
+      document.body.classList.toggle("avpresenting", on);
+      if (!on) for (const p of papers.values()) setVideo(p, false);
+    }
+    function close() { dismissed = deckId; setOn(false); }
+    root.querySelector(".x").addEventListener("click", close);
+    addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+
+    async function poll() {
+      try {
+        const r = await fetch("/present", { cache: "no-store" });
+        const deck = await r.json();
+        const slides = Array.isArray(deck.slides) ? deck.slides : [];
+        const show = deck.open && slides.length && deck.id !== dismissed;
+        if (show) {
+          deckId = String(deck.id);
+          if (deckId !== builtId) { clearPapers(); builtId = deckId; shownKey = ""; }
+          deck.index = Math.max(0, Math.min(slides.length - 1, deck.index | 0));
+          const key = deckId + ":" + deck.index;
+          if (key !== shownKey) {
+            shownKey = key;
+            layout(deck);
+          }
+          setOn(true);
+        } else if (root.classList.contains("on")) {
+          setOn(false);
+          shownKey = "";
+        }
+      } catch (e) { /* server restarting: try again */ }
+      setTimeout(poll, PRESENT_POLL_MS);
+    }
+    poll();
+  }
+
   /* ---------------------------------- init --------------------------------- */
   A.init = (opts = {}) => {
     A._mic = !!opts.mic;
@@ -297,7 +951,11 @@ const AV = (() => {
       applyConfig({ name: Q.get("name") || "JARVIS" });
     } else {
       fetch("/config", { cache: "no-store" })
-        .then(r => r.json()).then(applyConfig)
+        .then(r => r.json()).then(cfg => {
+          applyConfig(cfg);
+          A._chatKey = cfg.chat_key || "";
+          if (cfg.chat && opts.chat !== false) { chatInit(); presentInit(); }
+        })
         .catch(() => applyConfig({}));
     }
     return A;
