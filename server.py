@@ -91,6 +91,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -160,6 +161,107 @@ PRESENT_VIDEO_TYPES = {".mp4", ".webm"}
 PREF_KEYS = ("mute_thinking", "silent")  # UI toggles the voice line reads from .voice_prefs
 PRESENT_AUDIO_TYPES = {".wav"}  # narration clips rendered by present.py
 _inbox_lock = threading.Lock()
+
+# The settings page: only keys listed here can be read for editing or written.
+# level: safe = edit freely, caution = may break a feature, danger = may break
+# the whole system (the page makes you confirm before saving those).
+_S = lambda key, label, hint, level="safe", kind="text", options=None: {
+    "key": key, "label": label, "hint": hint, "level": level,
+    "kind": kind, "options": options}
+SETTINGS_FILES = {
+    "ai-visualizer.json": {
+        "title": "Visualizer (this page)", "dir": HERE,
+        "fields": [
+            _S("name", "Name", "Title shown on the page."),
+            _S("badge", "Badge", "Optional handle shown in some faces."),
+            _S("face", "Default face", "Which face the root URL opens.",
+               "safe", "face"),
+            _S("thinking_sound", "Thinking sound",
+               "Play the thinking sound while Jarvis works.", "safe", "bool"),
+            _S("port", "Port", "Changing this moves the page to a new address "
+               "and breaks open tabs and shortcuts.", "danger", "int"),
+            _S("bus_dir", "Bus directory", "Where the voice line files live. "
+               "Wrong value = the page goes deaf.", "danger"),
+        ]},
+    "backtalk.json": {
+        "title": "Voice line (backtalk)", "dir": BUS,
+        "fields": [
+            _S("name", "Name", "What the voice line calls itself."),
+            _S("owner_name", "Owner name", "How you are addressed."),
+            _S("greeting", "Greeting", "Spoken when a session starts."),
+            _S("voice", "Voice", "TTS voice id, e.g. bm_lewis."),
+            _S("model", "Model", "Everyday model."),
+            _S("deep_model", "Deep model", "Heavy-thinking model."),
+            _S("mic_mode", "Mic mode", "ptt = push to talk, otherwise hands free."),
+            _S("ptt_key", "Push-to-talk key", "Key name, e.g. home."),
+            _S("brain", "Brain", "Which engine thinks (copilot). A wrong "
+               "value leaves the voice line mute.", "caution"),
+            _S("stt_model", "Speech-to-text model", "Bigger = more accurate "
+               "but slower. Needs a model download.", "caution"),
+            _S("stt_device", "Speech-to-text device", "cpu or cuda.", "caution"),
+            _S("mic_device", "Microphone", "Part of the device name.", "caution"),
+            _S("console_window", "Console window", "hidden, minimized or "
+               "normal. Hidden keeps consoles out of sight.", "caution"),
+            _S("sms_owner_number", "SMS owner number", "Where texts are "
+               "read from and sent to.", "caution"),
+            _S("permission_mode", "Permission mode", "bypassPermissions lets "
+               "the agent act without asking. Loosening this is a real risk.",
+               "danger", "enum", ["default", "acceptEdits", "plan",
+                                  "bypassPermissions"]),
+            _S("agent_dir", "Agent directory", "The agent's working folder. "
+               "It reads its boot rules from here.", "danger"),
+            _S("extra_dirs", "Extra directories", "Extra folders the agent may "
+               "touch, one per line (the vault lives here).", "danger", "list"),
+            _S("barehands_state_dir", "Barehands state dir", "Internal state "
+               "folder.", "danger"),
+            _S("sms_reader_script", "SMS reader script", "Script run to read "
+               "texts.", "danger"),
+            _S("sms_twilio_module", "Twilio module", "Module used to send "
+               "texts.", "danger"),
+        ]},
+}
+
+
+def _settings_path(fname):
+    return SETTINGS_FILES[fname]["dir"] / fname
+
+
+def read_settings():
+    out = []
+    for fname, spec in SETTINGS_FILES.items():
+        try:
+            data = json.loads(_settings_path(fname).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        known = {f["key"] for f in spec["fields"]}
+        out.append({
+            "file": fname, "title": spec["title"],
+            "path": str(_settings_path(fname)),
+            "fields": [dict(f, value=data.get(f["key"])) for f in spec["fields"]],
+            "other": {k: v for k, v in data.items() if k not in known},
+        })
+    return {"files": out, "faces": [f["id"] for f in list_faces()]}
+
+
+def _coerce(field, v):
+    kind = field["kind"]
+    if kind == "bool":
+        if not isinstance(v, bool):
+            raise ValueError("expected true or false")
+        return v
+    if kind == "int":
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 65535:
+            raise ValueError("expected a port number")
+        return v
+    if kind == "list":
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ValueError("expected a list of text lines")
+        return [x.strip() for x in v if x.strip()]
+    if not isinstance(v, str) or len(v) > 2000:
+        raise ValueError("expected text")
+    if kind == "enum" and v not in field["options"]:
+        raise ValueError("not an allowed option")
+    return v
 
 
 def read_present():
@@ -396,6 +498,9 @@ class Handler(BaseHTTPRequestHandler):
                 q = urllib.parse.parse_qs(query)
                 self._send(read_mission((q.get("id") or [""])[0]),
                            "application/json")
+            elif path == "/settings":
+                self._send(json.dumps(read_settings()).encode(),
+                           "application/json")
             elif path == "/prefs":
                 self._send(json.dumps(read_prefs()).encode(), "application/json")
             elif path.startswith("/present/media/"):
@@ -428,6 +533,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._upload()
             elif path == "/prefs":
                 self._prefs()
+            elif path == "/settings":
+                self._settings_save()
             elif path == "/mission-say":
                 self._mission_say()
             elif path == "/mission-dismiss":
@@ -458,6 +565,62 @@ class Handler(BaseHTTPRequestHandler):
             return int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return -1
+
+    def _settings_save(self):
+        # same locks as /say; body {file, changes:{key:value}, confirm:[keys]}.
+        # Only schema keys are writable; danger keys must be confirmed.
+        if self._locked_out():
+            return
+        n = self._content_length()
+        if n <= 0 or n > 65536:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(n))
+            fname, changes = body["file"], body["changes"]
+            confirm = set(body.get("confirm") or [])
+            spec = SETTINGS_FILES[fname]
+            if not isinstance(changes, dict):
+                raise ValueError("changes must be an object")
+        except (ValueError, KeyError, TypeError):
+            self._send(b'{"error":"bad request"}', "application/json", 400)
+            return
+        fields = {f["key"]: f for f in spec["fields"]}
+        clean = {}
+        for k, v in changes.items():
+            f = fields.get(k)
+            if f is None:
+                self._send(json.dumps({"error": f"{k}: not editable"}).encode(),
+                           "application/json", 400)
+                return
+            if f["level"] == "danger" and k not in confirm:
+                self._send(json.dumps({"error": f"{k}: needs confirmation"}).encode(),
+                           "application/json", 409)
+                return
+            try:
+                clean[k] = _coerce(f, v)
+            except ValueError as e:
+                self._send(json.dumps({"error": f"{k}: {e}"}).encode(),
+                           "application/json", 400)
+                return
+        path = _settings_path(fname)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError):
+            self._send(b'{"error":"existing file is not valid JSON"}',
+                       "application/json", 409)
+            return
+        data.update(clean)
+        if path.exists():
+            shutil.copyfile(path, path.with_suffix(".json.bak"))
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, path)
+        self._send(json.dumps({"ok": True, "saved": sorted(clean)}).encode(),
+                   "application/json")
 
     def _mission_say(self):
         # same locks as /say; one line of feedback for a running mission

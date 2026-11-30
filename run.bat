@@ -65,7 +65,7 @@ if not defined PY (
   echo   Install the real one from https://www.python.org/downloads/ and
   echo   tick "Add python.exe to PATH" during setup, then run this again.
   echo.
-  pause
+  if /i not "%JARVIS_CONSOLE%"=="hidden" pause
   exit /b 1
 )
 
@@ -73,8 +73,10 @@ if not defined PY (
 
 rem Hold the window on a failure. This is usually launched detached, where
 rem a crash would otherwise close instantly and tell the user nothing.
+rem A hidden window (JARVIS_CONSOLE=hidden) cannot be read or dismissed, so
+rem it does not hold; its output is redirected to a log by the launcher.
 if errorlevel 1 (
   echo.
   echo   The face stopped with an error. The message is above.
-  pause
+  if /i not "%JARVIS_CONSOLE%"=="hidden" pause
 )

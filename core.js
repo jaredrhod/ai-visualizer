@@ -1113,6 +1113,195 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
 @media (max-aspect-ratio:1/1){#avmission{left:3vw;right:3vw;width:auto;top:2vh;bottom:12vh}
   #avmissionbar{left:auto;right:12px;top:10px;bottom:auto;max-width:60vw;flex-flow:row wrap;justify-content:flex-end}}`;
 
+/* the settings gear, right of the logo: view and edit config with warnings */
+const SETTINGS_CSS = `
+#avsetgear{display:inline-flex;vertical-align:middle;margin-left:1.1em;width:26px;height:26px;align-items:center;justify-content:center;
+background:rgba(2,10,6,.6);border:1px solid #1c2f26;border-radius:50%;color:#8fe8b8;cursor:pointer;padding:0;
+letter-spacing:normal;transition:box-shadow .3s,transform .5s,border-color .3s;pointer-events:auto}
+#avsetgear:hover{transform:rotate(60deg);border-color:#3ddc84;box-shadow:0 0 14px rgba(61,220,132,.7)}
+#avsetgear svg{width:16px;height:16px;fill:currentColor}
+#avsetgear.fixed{position:fixed;left:12px;top:12px;z-index:57;margin:0}
+#avsettings{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;background:rgba(0,6,3,.78);
+font:12px/1.5 ${CHAT_FONT};color:#c5dccf}
+#avsettings.on{display:flex}
+#avsettings .box{width:min(860px,94vw);max-height:90vh;display:flex;flex-direction:column;background:rgba(3,12,8,.97);
+border:1px solid #3ddc84;border-radius:6px;box-shadow:0 0 40px rgba(61,220,132,.25)}
+#avsettings .hd{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid rgba(61,220,132,.2);
+letter-spacing:.3em;color:#eaf4f0}
+#avsettings .hd .sp{flex:1}
+#avsettings .body{overflow:auto;padding:6px 16px 14px}
+#avsettings h3{margin:16px 0 2px;font-size:11px;letter-spacing:.3em;color:#3ddc84;font-weight:normal}
+#avsettings .path{font-size:10px;color:#5a6a72;margin-bottom:6px;word-break:break-all}
+#avsettings .fld{display:grid;grid-template-columns:200px 1fr;gap:4px 14px;padding:8px 0;border-top:1px solid rgba(61,220,132,.1)}
+#avsettings .lb{color:#eaf4f0}
+#avsettings .lb small{display:block;font-size:9px;letter-spacing:.15em;color:#5a6a72}
+#avsettings .tag{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;font-size:9px;letter-spacing:.15em;border:1px solid}
+#avsettings .tag.safe{color:#3ddc84;border-color:#1f6b42}
+#avsettings .tag.caution{color:#e7c368;border-color:#8a7536}
+#avsettings .tag.danger{color:#ff5d6c;border-color:#8a2f38}
+#avsettings .hint{grid-column:2;font-size:10px;color:#7d8f87}
+#avsettings .fld.danger .hint{color:#ff8f99}
+#avsettings .fld.caution .hint{color:#e7c368}
+#avsettings input[type=text],#avsettings input[type=number],#avsettings select,#avsettings textarea{width:100%;box-sizing:border-box;background:#04100a;
+color:#e8f0f2;border:1px solid #1c2f26;border-radius:4px;padding:6px 9px;font:12px ${CHAT_FONT};outline:none}
+#avsettings textarea{min-height:54px;resize:vertical}
+#avsettings .fld.danger input,#avsettings .fld.danger select,#avsettings .fld.danger textarea{border-color:#5a2a30}
+#avsettings input:focus,#avsettings select:focus,#avsettings textarea:focus{border-color:#3ddc84}
+#avsettings .fld.dirty .lb::after{content:" \u25CF";color:#e7c368}
+#avsettings .oth{font-size:10px;color:#5a6a72;word-break:break-all;margin-top:6px}
+#avsettings .ft{display:flex;align-items:center;gap:12px;padding:10px 16px;border-top:1px solid rgba(61,220,132,.2);font-size:10px;letter-spacing:.15em;color:#5a6a72}
+#avsettings .ft .msg{flex:1}
+#avsettings .ft .msg.err{color:#ff5d6c}
+#avsettings .ft .msg.ok{color:#3ddc84}
+#avsettings button.b{background:none;border:1px solid #1c2f26;color:#9fb8ad;font:10px ${CHAT_FONT};letter-spacing:.2em;padding:6px 14px;border-radius:3px;cursor:pointer}
+#avsettings button.b:hover{color:#e8f0f2;border-color:#3ddc84}
+#avsettings button.b:disabled{opacity:.4;cursor:default}
+@media (max-width:640px){#avsettings .fld{grid-template-columns:1fr}#avsettings .hint{grid-column:1}}`;
+
+function settingsInit() {
+  if (Q.get("embed") === "1" || document.getElementById("avsetgear")) return;
+  const st = document.createElement("style");
+  st.textContent = SETTINGS_CSS;
+  document.head.appendChild(st);
+  const mk = (tag, cls, txt) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt !== undefined) e.textContent = txt;
+    return e;
+  };
+  const gear = mk("button");
+  gear.id = "avsetgear";
+  gear.title = "Settings";
+  gear.setAttribute("aria-label", "Settings");
+  gear.innerHTML = '<svg viewBox="0 0 24 24"><path d="M19.4 13a7.7 7.7 0 0 0 0-2l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.700 7.700 0 0 0 0 2l-2.100 1.600a.5.5 0 0 0-.1.6l2 3.500a.5.5 0 0 0 .6.2l2.500-1a7.400 7.400 0 0 0 1.700 1l.4 2.600a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.600a7.400 7.400 0 0 0 1.700-1l2.500 1a.5.5 0 0 0 .6-.2l2-3.500a.5.5 0 0 0-.1-.6zM12 15.500a3.500 3.500 0 1 1 0-7 3.500 3.500 0 0 1 0 7z"/></svg>';
+  const logo = document.querySelector("#brand .t");
+  if (logo) logo.appendChild(gear); else { gear.classList.add("fixed"); document.body.appendChild(gear); }
+
+  const root = mk("div");
+  root.id = "avsettings";
+  const box = mk("div", "box");
+  const hd = mk("div", "hd");
+  const close = mk("button", "b", "CLOSE");
+  hd.append(mk("span", "", "SETTINGS"), mk("span", "sp"), close);
+  const body = mk("div", "body");
+  const ft = mk("div", "ft");
+  const msg = mk("span", "msg", "Changes take effect after Jarvis restarts. A .bak copy is kept.");
+  const save = mk("button", "b", "SAVE CHANGES");
+  ft.append(msg, save);
+  box.append(hd, body, ft);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  let model = null;
+  const inputs = [];   // {file, f, el, get, orig}
+  const say = (t, cls) => { msg.textContent = t; msg.className = "msg " + (cls || ""); };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  function build() {
+    body.textContent = "";
+    inputs.length = 0;
+    for (const file of model.files) {
+      body.appendChild(mk("h3", "", file.title.toUpperCase()));
+      body.appendChild(mk("div", "path", file.path));
+      for (const f of file.fields) {
+        const row = mk("div", "fld " + f.level);
+        const lb = mk("div", "lb", f.label);
+        lb.appendChild(mk("span", "tag " + f.level, f.level.toUpperCase()));
+        lb.appendChild(mk("small", "", f.key));
+        let el, get, orig = f.value;
+        if (f.kind === "bool") {
+          el = mk("select");
+          for (const o of ["true", "false"]) el.appendChild(new Option(o, o));
+          el.value = String(!!f.value);
+          get = () => el.value === "true";
+          orig = !!f.value;
+        } else if (f.kind === "enum" || f.kind === "face") {
+          el = mk("select");
+          const opts = f.kind === "face" ? model.faces : f.options;
+          const cur = f.value == null ? "" : String(f.value);
+          for (const o of opts.includes(cur) || !cur ? opts : [cur, ...opts]) el.appendChild(new Option(o, o));
+          el.value = cur;
+          get = () => el.value;
+          orig = cur;
+        } else if (f.kind === "list") {
+          el = mk("textarea");
+          orig = Array.isArray(f.value) ? f.value : [];
+          el.value = orig.join("\n");
+          get = () => el.value.split("\n").map(s => s.trim()).filter(Boolean);
+        } else if (f.kind === "int") {
+          el = mk("input"); el.type = "number"; el.min = 1; el.max = 65535;
+          el.value = f.value == null ? "" : f.value;
+          get = () => (el.value === "" ? null : parseInt(el.value, 10));
+        } else {
+          el = mk("input"); el.type = "text";
+          orig = f.value == null ? "" : String(f.value);
+          el.value = orig;
+          get = () => el.value;
+        }
+        const rec = { file: file.file, f, el, get, orig };
+        const mark = () => row.classList.toggle("dirty", !same(rec.get(), rec.orig));
+        el.addEventListener("input", mark);
+        el.addEventListener("change", mark);
+        inputs.push(rec);
+        row.append(lb, el, mk("div", "hint", f.hint));
+        body.appendChild(row);
+      }
+      const keys = Object.keys(file.other);
+      if (keys.length) body.appendChild(mk("div", "oth", "Other keys (read only here): " + keys.join(", ")));
+    }
+  }
+
+  async function load() {
+    say("Loading...");
+    try {
+      model = await (await fetch("/settings", { cache: "no-store" })).json();
+      if (model.error) throw new Error(model.error);
+      build();
+      say("Changes take effect after Jarvis restarts. A .bak copy is kept.");
+    } catch (e) { say("Could not load settings: " + e.message, "err"); }
+  }
+
+  save.addEventListener("click", async () => {
+    const byFile = {};
+    for (const r of inputs) {
+      const v = r.get();
+      if (same(v, r.orig)) continue;
+      (byFile[r.file] = byFile[r.file] || { changes: {}, confirm: [], labels: [] });
+      byFile[r.file].changes[r.f.key] = v;
+      if (r.f.level === "danger") { byFile[r.file].confirm.push(r.f.key); byFile[r.file].labels.push(r.f.label); }
+    }
+    const files = Object.keys(byFile);
+    if (!files.length) { say("Nothing changed."); return; }
+    const risky = files.flatMap(f => byFile[f].labels);
+    if (risky.length && !window.confirm("You are changing DANGER settings:\n\n" + risky.join("\n") +
+        "\n\nA wrong value can break Jarvis. Save anyway?")) return;
+    save.disabled = true;
+    try {
+      for (const file of files) {
+        const r = await fetch("/settings", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-Chat-Key": A._chatKey || "" },
+          body: JSON.stringify({ file, changes: byFile[file].changes, confirm: byFile[file].confirm }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || r.status);
+      }
+      await load();
+      say("Saved. Restart Jarvis to apply.", "ok");
+    } catch (e) { say("Save failed: " + e.message, "err"); }
+    save.disabled = false;
+  });
+
+  const openIt = () => { root.classList.add("on"); load(); };
+  const closeIt = () => root.classList.remove("on");
+  gear.addEventListener("click", e => { e.stopPropagation(); openIt(); });
+  close.addEventListener("click", closeIt);
+  root.addEventListener("mousedown", e => { if (e.target === root) closeIt(); });
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape" && root.classList.contains("on")) { e.stopPropagation(); closeIt(); }
+  }, true);
+  // typing in the form must not trigger the face's hotkeys (space, F, C)
+  root.addEventListener("keydown", e => { if (e.key !== "Escape") e.stopPropagation(); });
+}
+
   function missionInit() {
     if (Q.get("embed") === "1") return;
     const st = document.createElement("style");
@@ -1494,6 +1683,7 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
             if (!EMBED) chatInit();
             presentInit();      // the phone page embeds the face and must show decks too
             missionInit();
+            if (!EMBED) settingsInit();
           }
         })
         .catch(() => applyConfig({}));
