@@ -154,6 +154,7 @@ UPLOAD_MAX_FILES = 10
 UPLOAD_KEEP_S = 7 * 24 * 3600
 UPLOADS = BUS / ".voice_uploads"
 PRESENT = BUS / ".voice_present"
+MISSION = BUS / ".voice_mission"
 PRESENT_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}  # no svg: it can carry script
 PRESENT_VIDEO_TYPES = {".mp4", ".webm"}
 PREF_KEYS = ("mute_thinking", "silent")  # UI toggles the voice line reads from .voice_prefs
@@ -167,6 +168,48 @@ def read_present():
     except (OSError, ValueError):
         deck = {}
     return json.dumps(deck if isinstance(deck, dict) else {}).encode()
+
+
+def _load_mission(d):
+    try:
+        m = json.loads((d / "mission.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict):
+        return None
+    if m.get("status") == "running" and time.time() - m.get("updated", 0) > 45:
+        m["status"] = "lost"   # its runner stopped heartbeating
+    return m
+
+
+def read_missions():
+    out = []
+    try:
+        nums = {e["id"]: e["num"] for e in json.loads(
+            (MISSION / "registry.json").read_text(encoding="utf-8"))["missions"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        nums = {}
+    try:
+        dirs = [d for d in MISSION.iterdir() if d.is_dir()]
+    except OSError:
+        dirs = []
+    for d in dirs:
+        m = _load_mission(d)
+        if m and (m["status"] == "running"
+                  or time.time() - m.get("updated", 0) < 24 * 3600):
+            out.append({k: m.get(k) for k in (
+                "id", "title", "task", "status", "started", "updated",
+                "tools", "explanations", "intent", "self", "model")})
+            out[-1]["num"] = nums.get(d.name)
+    out.sort(key=lambda m: m.get("started") or 0)
+    return json.dumps({"missions": out, "now": time.time()}).encode()
+
+
+def read_mission(mid):
+    if not re.fullmatch(r"\d{6,20}", mid or ""):
+        return b"{}"
+    m = _load_mission(MISSION / mid)
+    return json.dumps(m or {}).encode()
 
 
 def read_prefs():
@@ -347,6 +390,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(body).encode(), "application/json")
             elif path == "/present":
                 self._send(read_present(), "application/json")
+            elif path == "/missions":
+                self._send(read_missions(), "application/json")
+            elif path == "/mission":
+                q = urllib.parse.parse_qs(query)
+                self._send(read_mission((q.get("id") or [""])[0]),
+                           "application/json")
             elif path == "/prefs":
                 self._send(json.dumps(read_prefs()).encode(), "application/json")
             elif path.startswith("/present/media/"):
@@ -379,6 +428,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._upload()
             elif path == "/prefs":
                 self._prefs()
+            elif path == "/mission-say":
+                self._mission_say()
+            elif path == "/mission-dismiss":
+                self._mission_dismiss()
             else:
                 self._say()
         except ConnectionError:
@@ -405,6 +458,51 @@ class Handler(BaseHTTPRequestHandler):
             return int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return -1
+
+    def _mission_say(self):
+        # same locks as /say; one line of feedback for a running mission
+        if self._locked_out():
+            return
+        n = self._content_length()
+        if n <= 0 or n > 4096:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            body = json.loads(self.rfile.read(n))
+            mid, text = str(body["id"]), str(body["text"]).strip()
+        except (ValueError, KeyError, TypeError):
+            self._send(b'{"error":"bad json"}', "application/json", 400)
+            return
+        d = MISSION / mid
+        m = _load_mission(d) if re.fullmatch(r"\d{6,20}", mid) else None
+        if not text or not m or m.get("status") != "running":
+            self._send(b'{"error":"not running"}', "application/json", 409)
+            return
+        with open(d / "feedback.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"text": text[:2000]}) + "\n")
+        self._send(b'{"ok":true}', "application/json")
+
+    def _mission_dismiss(self):
+        # the close button: marks the mission dismissed; backtalk's registry
+        # sync then drops it from registry.json
+        if self._locked_out():
+            return
+        n = self._content_length()
+        if n <= 0 or n > 4096:
+            self._send(b'{"error":"bad length"}', "application/json", 413)
+            return
+        try:
+            mid = str(json.loads(self.rfile.read(n))["id"])
+        except (ValueError, KeyError, TypeError):
+            self._send(b'{"error":"bad json"}', "application/json", 400)
+            return
+        d = MISSION / mid
+        m = _load_mission(d) if re.fullmatch(r"\d{6,20}", mid) else None
+        if not m or m.get("status") == "running":
+            self._send(b'{"error":"not closable"}', "application/json", 409)
+            return
+        (d / "dismissed").write_text("1")
+        self._send(b'{"ok":true}', "application/json")
 
     def _prefs(self):
         # same locks as /say; a small JSON body of known boolean keys only

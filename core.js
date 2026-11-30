@@ -261,9 +261,10 @@ const AV = (() => {
     if (audio && playing) { audio.pause(); audio.currentTime = 0; }
     playing = false;
   }
+  A._stopSound = stopSound;
   function soundUpdate() {
     if (!audio || !A._sndWant) return;
-    const want = A._sndOn && A.state === "thinking" && !raw.loading;
+    const want = A._sndOn && !A._muteThinking && A.state === "thinking" && !raw.loading;
     if (want && !playing) {
       playing = true;
       audio.currentTime = 0;
@@ -458,6 +459,10 @@ const AV = (() => {
     }
     async function setPref(key) {
       prefs[key] = !prefs[key];
+      if (key === "mute_thinking") {
+        A._muteThinking = prefs[key];
+        if (A._muteThinking) A._stopSound && A._stopSound();
+      }
       paintPrefs();
       try {
         const r = await fetch("/prefs", { method: "POST", cache: "no-store",
@@ -472,6 +477,8 @@ const AV = (() => {
       try {
         const p = await (await fetch("/prefs", { cache: "no-store" })).json();
         prefs.mute_thinking = !!p.mute_thinking; prefs.silent = !!p.silent;
+        A._muteThinking = prefs.mute_thinking;
+        if (A._muteThinking) A._stopSound && A._stopSound();
         paintPrefs();
       } catch (e) {}
     }
@@ -668,6 +675,8 @@ const AV = (() => {
         e.preventDefault();   // or the same keystroke types a "t" into the box
         setOpen(!open);
         if (open) input.focus();
+      } else if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setOpen(!open);   // typing in the box stops propagation, so there Escape only blurs first
       }
     });
     // the tab hides with the rest of the chrome until the mouse moves
@@ -679,12 +688,14 @@ const AV = (() => {
 
     async function poll() {
       try {
+        // a hung request must not stall the loop: abort it and try again next tick
         const r = await fetch(`/feed?session=${encodeURIComponent(session)}&since=${since}`,
-                              { cache: "no-store" });
+                              { cache: "no-store", signal: AbortSignal.timeout(8000) });
         const f = await r.json();
         if (f.session && f.session !== session) {
           // a new voice line: start the log over
           session = f.session; since = 0; logEl.textContent = "";
+          firstLoad = true;
         }
         let fresh = 0;
         for (const it of f.items || []) {
@@ -1006,6 +1017,325 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
     poll();
   }
 
+  /* ------------------------------ mission canvas ---------------------------- */
+  // A live window onto a long Copilot run started by "start mission ..."
+  // (backtalk/mission.py writes .voice_mission/mission.json, served read-only
+  // at /mission). Thinking, tool calls, replies and the five-minute plain
+  // English explanations stream in. All text goes through textContent.
+  const MISSION_CSS = `
+#avmission{position:fixed;right:2vw;top:3vh;bottom:3vh;width:clamp(340px,36vw,600px);z-index:54;
+  display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;
+  font:13px/1.5 ${CHAT_FONT};color:#d8e6e0;border:1px solid rgba(61,220,132,.28);border-radius:10px;
+  background:linear-gradient(180deg,rgba(4,16,11,.88),rgba(2,8,6,.92));
+  box-shadow:0 0 40px rgba(61,220,132,.12),inset 0 0 60px rgba(61,220,132,.04);
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  transform:translateX(112%);opacity:0;transition:transform .7s cubic-bezier(.2,.8,.2,1),opacity .5s ease}
+#avmission.on{transform:none;opacity:1}
+#avmission .hd{padding:14px 16px 10px;border-bottom:1px solid rgba(61,220,132,.16)}
+#avmission .row{display:flex;align-items:center;gap:10px}
+#avmission .lbl{font-size:10px;letter-spacing:.3em;color:#3ddc84}
+#avmission .pill{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.2em;color:#5a6a72}
+#avmission .mx{font-size:16px;line-height:1;padding:2px 8px}
+#avmission .dot{width:8px;height:8px;border-radius:50%;background:#5a6a72}
+#avmission.running .dot{background:#3ddc84;box-shadow:0 0 10px #3ddc84;animation:avmp 1.2s ease-in-out infinite}
+#avmission.running .pill{color:#3ddc84}
+#avmission.done .dot{background:#4fc3f7}#avmission.done .pill{color:#4fc3f7}
+#avmission.failed .dot,#avmission.stopped .dot{background:#ff5d6c}
+#avmission.failed .pill,#avmission.stopped .pill{color:#ff5d6c}
+@keyframes avmp{50%{opacity:.3;transform:scale(.7)}}
+#avmission .task{margin:8px 0 6px;font-size:14px;color:#eaf4f0;max-height:4.6em;overflow:hidden}
+#avmission .stats{display:flex;gap:14px;font-size:10px;letter-spacing:.14em;color:#5a6a72}
+#avmission .stats b{color:#9fb8ad;font-weight:600}
+#avmission .intent{margin-top:6px;font-size:11px;color:#7fd6a8;min-height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#avmission .feed{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:9px;scrollbar-width:thin;scrollbar-color:#1c2f26 transparent}
+#avmission .card{padding:8px 11px;border-radius:6px;border-left:2px solid #2a3d35;background:rgba(255,255,255,.03);
+  white-space:pre-wrap;word-break:break-word;animation:avmin .45s ease both}
+@keyframes avmin{from{opacity:0;transform:translateY(8px)}}
+#avmission .card .k{display:block;font-size:9px;letter-spacing:.28em;color:#5a6a72;margin-bottom:3px}
+#avmission .thought{border-color:#8e7cc3;color:#b7acd9;font-style:italic;font-size:12px}
+#avmission .thought .k{color:#8e7cc3}
+#avmission .say{border-color:#e8f0f2}
+#avmission .tool{border-color:#4fc3f7;font-size:12px}
+#avmission .tool .k{color:#4fc3f7}
+#avmission .tool .d{display:block;color:#7d939c;font-size:11px;margin-top:2px;max-height:3.2em;overflow:hidden}
+#avmission .tool .r{display:block;color:#5a6a72;font-size:11px;margin-top:2px;max-height:2.8em;overflow:hidden}
+#avmission .tool.running .k::after{content:" \\25CF";color:#4fc3f7;animation:avmp 1s infinite}
+#avmission .tool.ok .k::after{content:" \\2713";color:#3ddc84}
+#avmission .tool.failed{border-color:#ff5d6c}#avmission .tool.failed .k::after{content:" \\2717";color:#ff5d6c}
+#avmission .explain{border:1px solid rgba(61,220,132,.45);border-left:3px solid #3ddc84;
+  background:linear-gradient(90deg,rgba(61,220,132,.12),rgba(61,220,132,.03));font-size:13px;color:#e8f6ee}
+#avmission .explain .k{color:#3ddc84}
+#avmission .error{border-color:#ff5d6c;color:#ffb3ba}#avmission .error .k{color:#ff5d6c}
+#avmission .status{border-color:#2a3d35;color:#7d939c;font-size:11px}
+#avmission .live{margin:0 14px 10px;padding:8px 11px;border-radius:6px;font-size:12px;max-height:7.5em;overflow:hidden;
+  background:rgba(142,124,195,.1);border:1px dashed rgba(142,124,195,.5);color:#b7acd9;white-space:pre-wrap;display:none}
+#avmission .live.say{background:rgba(232,240,242,.06);border-color:rgba(232,240,242,.4);color:#e8f0f2}
+#avmission .live.on{display:block}
+#avmission .live::after{content:"\\258B";animation:avmp 1s infinite;margin-left:2px}
+#avmission .fb{display:none;gap:8px;padding:8px 14px;border-top:1px solid rgba(61,220,132,.16)}
+#avmission .fb input{flex:1;min-width:0;background:#04100a;color:#e8f0f2;border:1px solid #1c2f26;border-radius:4px;
+  padding:6px 9px;font:12px ${CHAT_FONT};outline:none}
+#avmission .fb input:focus{border-color:#3ddc84}
+#avmission .card.you{border-left-color:#e7c368;background:rgba(231,195,104,.07)}
+#avmission .ft{padding:8px 14px;border-top:1px solid rgba(61,220,132,.16);display:flex;gap:10px;align-items:center;font-size:10px;letter-spacing:.2em;color:#5a6a72}
+#avmission button{background:none;border:1px solid #1c2f26;color:#5a6a72;font:10px ${CHAT_FONT};
+  letter-spacing:.2em;padding:3px 8px;border-radius:3px;cursor:pointer}
+#avmission button:hover{color:#e8f0f2;border-color:#3ddc84}
+/* one badge per background mission, right of the logo: spinner while running */
+#avmissionbar{position:fixed;left:56px;top:225px;bottom:48px;z-index:56;display:flex;flex-direction:column;flex-wrap:wrap;align-content:flex-start;align-items:flex-start;gap:10px 14px}
+#avmissionbar .mb{position:relative;height:44px;max-width:210px;border-radius:24px;box-sizing:border-box;cursor:pointer;
+  background:rgba(2,10,6,.8);border:1px solid #1c2f26;color:#9fb8ad;font:600 13px ${CHAT_FONT};padding:0 14px 0 4px;
+  display:flex;align-items:center;gap:9px;text-align:left;transition:box-shadow .3s,border-color .3s,transform .2s}
+#avmissionbar .mb:hover{transform:scale(1.05)}
+#avmissionbar .mb .ic{position:relative;flex:none;width:34px;height:34px;border-radius:50%;box-sizing:border-box;
+  border:2px solid #1c2f26;display:flex;align-items:center;justify-content:center}
+#avmissionbar .mb .tx{min-width:0;display:flex;flex-direction:column;gap:2px}
+#avmissionbar .mb .t1{font-size:11px;letter-spacing:.04em;color:#eaf4f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#avmissionbar .mb .t2{font-size:9px;letter-spacing:.06em;color:#5a6a72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#avmissionbar .mb .dx{position:absolute;left:-5px;top:-5px;width:16px;height:16px;border-radius:50%;
+  background:#06150d;border:1px solid #1c2f26;color:#5a6a72;font:12px/14px ${CHAT_FONT};text-align:center;display:none}
+#avmissionbar .mb:not(.running) .dx{display:block}
+#avmissionbar .mb .dx:hover{color:#ff5d6c;border-color:#ff5d6c}
+#avmissionbar .clr{height:26px;padding:0 10px;border-radius:13px;background:none;border:1px solid #1c2f26;color:#5a6a72;
+  font:9px ${CHAT_FONT};letter-spacing:.2em;cursor:pointer}
+#avmissionbar .clr:hover{color:#e8f0f2;border-color:#3ddc84}
+#avmissionbar .mb.sel{box-shadow:0 0 14px rgba(61,220,132,.7);border-color:#3ddc84}
+#avmissionbar .mb.running .ic{border-color:rgba(61,220,132,.25);color:#3ddc84}
+#avmissionbar .mb.running .ic::before{content:"";position:absolute;inset:-2px;border-radius:50%;
+  border:2px solid transparent;border-top-color:#3ddc84;border-right-color:#3ddc84;animation:avmspin 1s linear infinite}
+#avmissionbar .mb.running .t2{color:#7fd6a8}
+#avmissionbar .mb.done .ic{border-color:#4fc3f7;color:#4fc3f7}
+#avmissionbar .mb.failed .ic,#avmissionbar .mb.stopped .ic,#avmissionbar .mb.lost .ic{border-color:#ff5d6c;color:#ff5d6c}
+#avmissionbar .mb.self::after{content:"";position:absolute;right:-2px;top:-2px;width:9px;height:9px;border-radius:50%;
+  background:#8e7cc3;box-shadow:0 0 6px #8e7cc3}
+@keyframes avmspin{to{transform:rotate(360deg)}}
+@media (min-aspect-ratio:1001/1000){body:has(#avchat.open) #avmission{right:calc(clamp(300px,30vw,460px) + 1vw);transition:right .3s}}
+@media (max-aspect-ratio:1/1){#avmission{left:3vw;right:3vw;width:auto;top:2vh;bottom:12vh}
+  #avmissionbar{left:auto;right:12px;top:10px;bottom:auto;max-width:60vw;flex-flow:row wrap;justify-content:flex-end}}`;
+
+  function missionInit() {
+    if (Q.get("embed") === "1") return;
+    const st = document.createElement("style");
+    st.textContent = MISSION_CSS;
+    document.head.appendChild(st);
+    const root = document.createElement("div");
+    root.id = "avmission";
+    const mk = (tag, cls, txt) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (txt !== undefined) e.textContent = txt;
+      return e;
+    };
+    const hd = mk("div", "hd");
+    const row = mk("div", "row");
+    const pill = mk("div", "pill");
+    const dot = mk("span", "dot"), stat = mk("span", "", "");
+    pill.append(dot, stat);
+    const xBtn = mk("button", "mx", "\u00D7");
+    xBtn.title = "close (Esc)";
+    row.append(mk("span", "lbl", "MISSION"), pill, xBtn);
+    const taskEl = mk("div", "task");
+    const stats = mk("div", "stats");
+    const elapsedEl = mk("span"), toolsEl = mk("span"), explEl = mk("span"), modelEl = mk("span");
+    stats.append(elapsedEl, toolsEl, explEl, modelEl);
+    const intentEl = mk("div", "intent");
+    hd.append(row, taskEl, stats, intentEl);
+    const feed = mk("div", "feed");
+    const live = mk("div", "live");
+    const ft = mk("div", "ft");
+    const fb = mk("div", "fb");
+    const fbIn = mk("input");
+    fbIn.type = "text"; fbIn.placeholder = "Tell this mission something...";
+    fbIn.maxLength = 2000;
+    const fbBtn = mk("button", "", "SEND");
+    fb.append(fbIn, fbBtn);
+    const hide = mk("button", "", "HIDE");
+    ft.append(hide, mk("span", "", "SAY \u201CSTOP ALL MISSIONS\u201D TO ABORT"));
+    root.append(hd, feed, live, fb, ft);
+    document.body.appendChild(root);
+
+    let selId = "", open = false, pinned = true, started = 0, status = "", lastUpd = 0;
+    const known = new Set(), badges = new Map();
+    let firstList = true, order = [];
+    const modelTag = mk("div");
+    modelTag.style.cssText = "position:fixed;right:56px;bottom:62px;z-index:56;font:10px/1 " + CHAT_FONT +
+      ";letter-spacing:.2em;color:#7fd6a8;text-transform:uppercase;pointer-events:none";
+    document.body.appendChild(modelTag);
+    const bar = mk("div");
+    bar.id = "avmissionbar";
+    document.body.appendChild(bar);
+    const cards = new Map();           // event n -> {el, sig}
+    feed.addEventListener("scroll", () => {
+      pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
+    });
+    const closePanel = () => { open = false; setOn(false); paintBadges(); };
+    async function sendFeedback() {
+      const text = fbIn.value.trim();
+      if (!text || !selId) return;
+      fbBtn.disabled = true;
+      try {
+        const r = await fetch("/mission-say", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-Chat-Key": A._chatKey || "" },
+          body: JSON.stringify({ id: selId, text }) });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        fbIn.value = "";
+      } catch (e) { fbIn.placeholder = "Not delivered (" + e.message + ")"; }
+      fbBtn.disabled = false;
+    }
+    fbBtn.addEventListener("click", sendFeedback);
+    fbIn.addEventListener("keydown", e => { if (e.key === "Enter") sendFeedback(); });
+    // typing must never reach a face's own keys (Space, F...)
+    for (const ev of ["keydown", "keyup", "keypress"])
+      fbIn.addEventListener(ev, e => e.stopPropagation());
+    hide.addEventListener("click", closePanel);
+    xBtn.addEventListener("click", closePanel);
+    pill.style.cursor = "pointer";
+    pill.addEventListener("click", closePanel);
+    addEventListener("keydown", e => { if (e.key === "Escape" && open) closePanel(); });
+
+    function select(id) {
+      if (id !== selId) { selId = id; cards.clear(); feed.textContent = ""; pinned = true; }
+      open = true; setOn(true); paintBadges(); detail();
+    }
+    function paintBadges() {
+      for (const [id, b] of badges) b.classList.toggle("sel", open && id === selId);
+    }
+    const GLYPH = { done: "\u2713", failed: "\u2717", stopped: "\u25A0", lost: "!" };
+    function listUpdate(list) {
+      order = list.map(m => m.id);
+      const live = new Set(order);
+      for (const [id, b] of badges) if (!live.has(id)) { b.remove(); badges.delete(id); }
+      list.forEach((m, i) => {
+        let b = badges.get(m.id);
+        if (!b) {
+          b = mk("button", "mb");
+          b.innerHTML = '<span class="ic"></span><span class="tx"><span class="t1"></span><span class="t2"></span></span><span class="dx" title="dismiss">\u00D7</span>';
+          b.addEventListener("click", () => select(m.id));
+          b.querySelector(".dx").addEventListener("click", ev => { ev.stopPropagation(); dismiss([m.id]); });
+          badges.set(m.id, b);
+        }
+        bar.appendChild(b);                       // keeps start order
+        b.className = "mb " + m.status + (m.self ? " self" : "") + (open && m.id === selId ? " sel" : "");
+        b.querySelector(".ic").textContent = GLYPH[m.status] || String(m.num || i + 1);
+        b.querySelector(".t1").textContent = m.title || m.task || "mission";
+        const mdl = (m.model || "").replace(/^claude-/, "");
+        b.querySelector(".t2").textContent = (m.status === "running"
+          ? (m.intent || "working...") : m.status) + (mdl ? " \u00B7 " + mdl : "");
+        b.title = (m.title || m.task || "mission") + " \u2014 " + m.status +
+          (m.intent ? "\n" + m.intent : "") + "\nmodel " + (m.model || "?") + " \u00B7 tools " + (m.tools || 0);
+        if (!known.has(m.id)) {
+          known.add(m.id);
+          // a brand-new run opens itself; the history on first load stays quiet
+          if (!firstList && m.status === "running") select(m.id);
+        }
+      });
+      firstList = false;
+      const run = list.filter(m => m.status === "running" && m.model);
+      modelTag.textContent = run.map(m => "#" + (m.num || "?") + " " + m.model.replace(/^claude-/, "")).join("   ");
+      if (list.some(m => m.status !== "running")) bar.appendChild(clr); else clr.remove();
+      if (open && selId && !live.has(selId)) { open = false; setOn(false); }
+    }
+    // Finished missions leave the bar after ten minutes, or when dismissed (kept in this browser).
+    const DISMISS_KEY = "avmDismissed", GONE_AFTER_S = 600;
+    let dismissed = new Set();
+    try { dismissed = new Set(JSON.parse(localStorage.getItem(DISMISS_KEY) || "[]")); } catch (e) { /* none */ }
+    let lastList = [], lastNow = 0;
+    function dismiss(ids) {
+      ids.forEach(i => {
+        dismissed.add(i);
+        fetch("/mission-dismiss", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-Chat-Key": A._chatKey || "" },
+          body: JSON.stringify({ id: i }) }).catch(() => {});
+      });
+      try { localStorage.setItem(DISMISS_KEY, JSON.stringify([...dismissed].slice(-200))); } catch (e) { /* private mode */ }
+      listUpdate(visible(lastList, lastNow));
+    }
+    function visible(list, now) {
+      return list.filter(m => m.status === "running" ||
+        (!dismissed.has(m.id) && now - (m.updated || 0) < GONE_AFTER_S));
+    }
+    const clr = mk("button", "clr", "CLEAR FINISHED");
+    clr.addEventListener("click", () => dismiss(lastList.filter(m => m.status !== "running").map(m => m.id)));
+    async function listPoll() {
+      try {
+        const r = await (await fetch("/missions", { cache: "no-store" })).json();
+        lastList = r.missions || [];
+        lastNow = r.now || Date.now() / 1000;
+        listUpdate(visible(lastList, lastNow));
+      } catch (e) { /* server restarting */ }
+      setTimeout(listPoll, 2000);
+    }
+
+    function setOn(on) { root.classList.toggle("on", on); }
+    function fmt(s) {
+      s = Math.max(0, s | 0);
+      const h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0, x = s % 60;
+      return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+    }
+    const LABEL = { thought: "THINKING", say: "AGENT", tool: "TOOL", explain: "EXPLAINED", error: "ERROR", status: "", you: "YOU" };
+
+    function render(ev) {
+      const sig = ev.kind + "|" + (ev.status || "") + "|" + (ev.result || "") + "|" + ev.text.length;
+      let c = cards.get(ev.n);
+      if (c && c.sig === sig) return;
+      if (!c) {
+        c = { el: mk("div", "card " + ev.kind), sig: "" };
+        cards.set(ev.n, c);
+        feed.appendChild(c.el);
+      }
+      c.sig = sig;
+      const e = c.el;
+      e.className = "card " + ev.kind + (ev.status ? " " + ev.status : "");
+      e.textContent = "";
+      const lab = LABEL[ev.kind] || "";
+      if (lab) {
+        const t = new Date((ev.t || 0) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        e.appendChild(mk("span", "k", lab + (ev.agent ? " \u00B7 SUB" : "") + "  " + t));
+      }
+      e.appendChild(document.createTextNode(ev.text));
+      if (ev.detail) e.appendChild(mk("span", "d", ev.detail));
+      if (ev.result) e.appendChild(mk("span", "r", "\u21B3 " + ev.result));
+    }
+
+    async function detail() {
+      if (!selId) return;
+      try {
+        const m = await (await fetch("/mission?id=" + encodeURIComponent(selId), { cache: "no-store" })).json();
+        if (m && m.id === selId) {
+          started = m.started || 0;
+          lastUpd = m.updated || 0;
+          status = m.status || "";
+          root.classList.remove("running", "done", "failed", "stopped", "lost");
+          root.classList.add(status);
+          stat.textContent = status.toUpperCase();
+          fb.style.display = status === "running" ? "flex" : "none";
+          taskEl.textContent = m.title && m.title !== m.task ? m.title + " \u2014 " + (m.task || "") : (m.task || "");
+          toolsEl.textContent = "";
+          toolsEl.append("TOOLS ", mk("b", "", String(m.tools || 0)));
+          explEl.textContent = "";
+          explEl.append("EXPLAINS ", mk("b", "", String(m.explanations || 0)));
+          modelEl.textContent = (m.model || "").toUpperCase();
+          intentEl.textContent = m.intent ? "\u25B8 " + m.intent : "";
+          for (const ev of m.events || []) render(ev);
+          const lv = m.live;
+          live.classList.toggle("on", !!(lv && lv.text));
+          live.classList.toggle("say", !!(lv && lv.kind === "say"));
+          live.textContent = lv && lv.text ? lv.text : "";
+          if (pinned) feed.scrollTop = feed.scrollHeight;
+        }
+      } catch (e) { /* server restarting */ }
+    }
+    (async function detailLoop() { if (open) await detail(); setTimeout(detailLoop, 1000); })();
+    setInterval(() => {
+      if (selId && started) {
+        elapsedEl.textContent = "";
+        const end = status === "running" ? Date.now() / 1000 : 0;
+        elapsedEl.append("ELAPSED ", mk("b", "", fmt((end || lastUpd || started) - started)));
+      }
+    }, 1000);
+    listPoll();
+  }
+
   /* ------------------------------- tap to talk ------------------------------ */
   // Touch devices have no push-to-talk key, so the middle of the canvas is the
   // button: one tap opens the mic (green glow while live), another closes it.
@@ -1163,6 +1493,7 @@ body.avpresenting canvas#stage{transform:scale(.3);--avf:45%}
           if (opts.chat !== false && (cfg.chat || EMBED)) {
             if (!EMBED) chatInit();
             presentInit();      // the phone page embeds the face and must show decks too
+            missionInit();
           }
         })
         .catch(() => applyConfig({}));

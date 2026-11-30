@@ -19,7 +19,18 @@
   #deckbar button{height:40px;padding:0 16px;border-radius:20px;border:1px solid #1d5c3b;background:#06150dcc;
     color:var(--g);font-size:14px;letter-spacing:1px;backdrop-filter:blur(8px)}
   #deckbar #stopdeck{color:#ff8a80;border-color:#5c2a2a}
-  #bar,#stage,#tray,#row,#modes{position:relative;z-index:1}
+  #bar,#stage,#tray,#row,#modes,#missions{position:relative;z-index:1}
+  #missions{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;-webkit-overflow-scrolling:touch}
+  #missions:empty{display:none}
+  .mb{flex:none;max-width:70vw;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:14px;
+    border:1px solid #1d5c3b;background:#06150dcc;backdrop-filter:blur(8px);font-size:12px;line-height:1.25}
+  .mb .n{width:22px;height:22px;border-radius:50%;background:var(--g);color:var(--bg);font-weight:700;
+    display:flex;align-items:center;justify-content:center;flex:none}
+  .mb .t{min-width:0}
+  .mb b{display:block;font-weight:600;color:#d8ffe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mb span.s{display:block;color:#7fc9a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mb.done .n{background:#3ddc84}.mb.failed .n,.mb.lost .n{background:#ff8a80}.mb.stopped .n{background:#9ab}
+  .mb button{border:0;background:transparent;color:#9ab;font-size:18px;padding:0 0 0 4px}
   #modes{display:flex;justify-content:center;gap:10px;margin:2px 0 4px}
   #modes button{height:34px;padding:0 14px;border-radius:17px;border:1px solid #1d5c3b;background:#06150dcc;
     color:var(--g);font-size:12px;letter-spacing:1px;backdrop-filter:blur(8px)}
@@ -54,6 +65,7 @@
 </style></head><body>
 <iframe id="bg" src="/faces/board/?embed=1" tabindex="-1" aria-hidden="true"></iframe>
 <div id="bar"><button id="menu" aria-label="Menu">&#9776;</button><span>JARVIS</span><i></i></div>
+<div id="missions"></div>
 <div id="modes"><button id="pThink"></button><button id="pSilent"></button></div>
 <div id="deckbar"><button id="resume"></button><button id="stopdeck"></button></div>
 <div id="stage">
@@ -251,15 +263,59 @@ async function playNext() {
   playing = false; playNext();
 }
 
+const GLYPH = { done: "\u2713", failed: "\u2717", stopped: "\u25A0", lost: "!" };
+const GONE_S = 600;
+let mDismissed = new Set();
+try { mDismissed = new Set(JSON.parse(localStorage.getItem("avmDismissed") || "[]")); } catch (e) {}
+async function pollMissions() {
+  try {
+    const r = await (await fetch("/missions", { cache: "no-store" })).json();
+    const now = r.now || Date.now() / 1000;
+    const box = $("#missions");
+    box.textContent = "";
+    for (const m of r.missions || []) {
+      const running = m.status === "running";
+      if (!running && (mDismissed.has(m.id) || now - (m.updated || 0) >= GONE_S)) continue;
+      const mdl = (m.model || "").replace(/^claude-/, "");
+      const b = document.createElement("div");
+      b.className = "mb " + m.status;
+      const n = document.createElement("span"); n.className = "n"; n.textContent = GLYPH[m.status] || String(m.num || "?");
+      const t = document.createElement("div"); t.className = "t";
+      const t1 = document.createElement("b"); t1.textContent = m.title || m.task || "mission";
+      const t2 = document.createElement("span"); t2.className = "s";
+      t2.textContent = (running ? (m.intent || "working...") : m.status) + (mdl ? " \u00B7 " + mdl : "");
+      t.append(t1, t2); b.append(n, t);
+      if (!running) {
+        const x = document.createElement("button"); x.textContent = "\u00D7"; x.setAttribute("aria-label", "dismiss");
+        x.onclick = () => {
+          mDismissed.add(m.id);
+          try { localStorage.setItem("avmDismissed", JSON.stringify([...mDismissed].slice(-200))); } catch (e) {}
+          b.remove();
+        };
+        b.append(x);
+      }
+      box.append(b);
+    }
+  } catch (e) {}
+}
+
+let polling = false;
+const queued = new Set();
 async function pollOut() {
+  if (polling) return;
+  polling = true;
   try {
     const hb = $("#here").checked ? 1 : 0;
     const r = await fetch(`/remote/out?since=${since}&hb=${hb}`, { cache: "no-store" });
     if (r.status === 401) { location.href = "/login"; return; }
     const j = await r.json();
-    for (const it of j.items || []) { since = Math.max(since, it.n); if (hb && !muted) queue.push(it.url); }
+    for (const it of j.items || []) {
+      since = Math.max(since, it.n);
+      if (hb && !muted && !queued.has(it.n)) { queued.add(it.n); queue.push(it.url); }
+    }
     if (queue.length) playNext();
   } catch (e) {}
+  polling = false;
 }
 
 async function pollFeed() {
@@ -280,5 +336,6 @@ async function pollFeed() {
   // start "since" at the newest clip so old replies are not replayed
   try { const j = await (await fetch("/remote/out?since=0")).json(); for (const it of j.items || []) since = Math.max(since, it.n); } catch (e) {}
   setInterval(pollOut, 700); setInterval(pollFeed, 900); setInterval(pollDeck, 1000); setInterval(pollPrefs, 3000); pollPrefs();
+  setInterval(pollMissions, 2500); pollMissions();
 })();
 </script></body></html>

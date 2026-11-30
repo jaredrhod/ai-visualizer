@@ -57,7 +57,7 @@ Point them at each other in either direction: set `bus_dir` in `ai-visualizer.js
 
 ## The chat bar
 
-Every face carries a hidable chat bar on the right (live mode only, never in demo). It shows the conversation from `.voice_feed`, and it **opens by itself when the agent is waiting on you** (`.voice_ask`: a permission ask or a reply that ends in a question), with YES / NO / DETAILS buttons for permission asks. It hides itself 8 seconds after nothing is pending, unless it's pinned, hovered, or you're typing. Toggle it by hand with the **T** key or the COMMS tab on the right edge (the tab appears when the mouse moves or there are unread lines).
+Every face carries a hidable chat bar on the right (live mode only, never in demo). It shows the conversation from `.voice_feed`, and it **opens by itself when the agent is waiting on you** (`.voice_ask`: a permission ask or a reply that ends in a question), with YES / NO / DETAILS buttons for permission asks. It hides itself 8 seconds after nothing is pending, unless it's pinned, hovered, or you're typing. Toggle it by hand with the **T** or **Escape** key (Escape inside the box first just leaves the box) or the COMMS tab on the right edge (the tab appears when the mouse moves or there are unread lines).
 
 Typing in the bar sends the line to the voice line as a typed turn, exactly like typing in backtalk's terminal. That's the one place this server writes to the bus (`.voice_inbox`), and it's locked: `/say` requires the per-launch chat key only a page served from here can read, an `Origin` and `Host` naming this server, and a JSON body. Other pages in your browser can't type to your agent.
 
