@@ -21,7 +21,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Neural Link</title>
+<title>Neural Link</title><link rel="icon" type="image/svg+xml" href="/assets/jarvis-icon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/assets/jarvis-icon-32.png"><link rel="apple-touch-icon" href="/assets/jarvis-icon-180.png">
 <style>
   :root{
     --ink:#e8f0f2; --dim:#5a6a72; --dimmer:#39464e;
@@ -31,7 +31,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     --mono:"SF Mono",Menlo,Consolas,monospace;
   }
   *{margin:0;padding:0;box-sizing:border-box}
-  html,body{width:100%;height:100%;background:#020705;overflow:hidden;cursor:none}
+  html,body{width:100%;height:100%;background:#020705;overflow:hidden}
   body{font-family:var(--mono);color:var(--ink)}
   canvas#stage{position:fixed;inset:0;width:100vw;height:100vh;display:block}
 
@@ -52,8 +52,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   #brand .s{margin-top:7px;font-size:clamp(8px,.55vw,11px);letter-spacing:.34em;color:var(--dim)}
   #brand .s b{color:var(--green);font-weight:normal}
 
+  #working{display:none;margin-top:12px;max-width:34em;padding:7px 12px;border:1px solid var(--gold-dim);border-left:3px solid var(--gold);
+           font-size:clamp(9px,.66vw,13px);letter-spacing:.22em;line-height:1.6;color:var(--gold);
+           background:rgba(231,195,104,.07);text-shadow:0 0 10px rgba(231,195,104,.45);animation:blink 1.6s ease-in-out infinite}
   #statusblock{position:absolute;top:34px;right:56px;text-align:right}
-  #statemode{font-size:clamp(13px,.95vw,19px);letter-spacing:.5em;color:var(--ink)}
+  #statemode{margin-top:16px;font-size:clamp(13px,.95vw,19px);letter-spacing:.5em;color:var(--ink)}
   #statemode .spin{display:inline-block;width:.85em;height:.85em;border:1px solid var(--dim);border-top-color:var(--ink);border-radius:50%;vertical-align:-8%;margin-left:.55em;animation:rot 1.1s linear infinite}
   @keyframes rot{to{transform:rotate(360deg)}}
   #clock{margin-top:8px;font-size:clamp(11px,.8vw,16px);letter-spacing:.3em;color:#8fe8b8;text-shadow:0 0 10px rgba(90,240,160,.4)}
@@ -91,12 +94,15 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   <div id="brand">
     <div class="t">J.A.R.V.I.S.</div>
     <div class="s">NEURAL LINK - <b>CONNECTED</b></div>
+    <div id="statemode">IDLE</div>
+    <div id="clock">00:00:00</div>
+    <div id="working">PROCESSING - SPEAKING INTERRUPTS AND ABORTS MY LAST ORDER</div>
   </div>
 
   <div id="statusblock">
-    <div id="statemode">IDLE</div>
-    <div id="clock">00:00:00</div>
     <div id="orb"></div>
+    <div id="usage"></div>
+  </div>
     <div id="usage"></div>
   </div>
 
@@ -185,10 +191,11 @@ function syncUsage(){
 }
 
 function syncHUD(){
-  const mode=$("statemode"),hint=$("hint");
+  const mode=$("statemode"),hint=$("hint"),work=$("working");
   const s=AV.state;
+  work.style.display=s==="thinking"?"block":"none";
   if(s==="thinking"){
-    mode.innerHTML='THINKING<span class="spin"></span>';
+    mode.innerHTML='WORKING<span class="spin"></span>';
     hint.querySelector(".proc").style.display="inline";hint.querySelector(".idlehint").style.display="none";
   }else{
     mode.textContent=s==="speaking"?"SPEAKING":s==="listening"?"LISTENING":"IDLE";
@@ -253,7 +260,7 @@ function buildBoard(){
   occ=new Set();traces=[];comps=[];pulses=[];
 
   /* ---- the center chip: horizontal, carries the agent's name ---- */
-  const chW=Math.round(Math.min(W*.235,620*DPR)), chH=Math.round(chW*.30);
+  const chW=Math.round(H>W ? W*.65 : Math.min(W*.235,620*DPR)), chH=Math.round(chW*.30);
   chip={x:W*.5-chW/2, y:H*.5-chH/2, w:chW, h:chH, glow:0, glowIn:0};
   const cx0=Math.floor(chip.x/cell)-1, cy0=Math.floor(chip.y/cell)-1;
   const cx1=Math.ceil((chip.x+chW)/cell)+1, cy1=Math.ceil((chip.y+chH)/cell)+1;

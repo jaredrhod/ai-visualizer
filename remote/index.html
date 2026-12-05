@@ -1,0 +1,341 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Jarvis</title><link rel="icon" type="image/svg+xml" href="/assets/jarvis-icon.svg"><link rel="icon" type="image/png" sizes="32x32" href="/assets/jarvis-icon-32.png"><link rel="apple-touch-icon" href="/assets/jarvis-icon-180.png">
+<style>
+  :root{--g:#3ddc84;--bg:#02100a}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;color:#d8ffe8;font-family:system-ui,sans-serif;overflow:hidden}
+  body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom);
+    background:radial-gradient(ellipse at 50% 38%,#0b3a24 0%,#04180f 45%,#010806 100%)}
+  #bar{display:flex;align-items:center;justify-content:space-between;padding:10px 0;color:var(--g);letter-spacing:6px;font-size:15px}
+  #menu{width:44px;height:44px;border:1px solid #1d5c3b;border-radius:12px;background:#06150dcc;color:var(--g);font-size:22px;line-height:1}
+  #bar i{width:44px}
+  #bg{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none}
+  body.show #bg{z-index:6;pointer-events:auto}
+  #deckbar{display:none;position:fixed;left:50%;transform:translateX(-50%);z-index:2;gap:10px;
+    top:calc(env(safe-area-inset-top) + 66px)}
+  body.deck:not(.show) #deckbar{display:flex}
+  #deckbar button{height:40px;padding:0 16px;border-radius:20px;border:1px solid #1d5c3b;background:#06150dcc;
+    color:var(--g);font-size:14px;letter-spacing:1px;backdrop-filter:blur(8px)}
+  #deckbar #stopdeck{color:#ff8a80;border-color:#5c2a2a}
+  #bar,#stage,#tray,#row,#modes,#missions{position:relative;z-index:1}
+  #missions{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;-webkit-overflow-scrolling:touch}
+  #missions:empty{display:none}
+  .mb{flex:none;max-width:70vw;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:14px;
+    border:1px solid #1d5c3b;background:#06150dcc;backdrop-filter:blur(8px);font-size:12px;line-height:1.25}
+  .mb .n{width:22px;height:22px;border-radius:50%;background:var(--g);color:var(--bg);font-weight:700;
+    display:flex;align-items:center;justify-content:center;flex:none}
+  .mb .t{min-width:0}
+  .mb b{display:block;font-weight:600;color:#d8ffe8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mb span.s{display:block;color:#7fc9a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mb.done .n{background:#3ddc84}.mb.failed .n,.mb.lost .n{background:#ff8a80}.mb.stopped .n{background:#9ab}
+  .mb button{border:0;background:transparent;color:#9ab;font-size:18px;padding:0 0 0 4px}
+  #modes{display:flex;justify-content:center;gap:10px;margin:2px 0 4px}
+  #modes button{height:34px;padding:0 14px;border-radius:17px;border:1px solid #1d5c3b;background:#06150dcc;
+    color:var(--g);font-size:12px;letter-spacing:1px;backdrop-filter:blur(8px)}
+  #modes button.on{color:#e7c368;border-color:#6a5420}
+  #modes button,#deckbar button{display:inline-flex;align-items:center;gap:7px}
+  .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  #drawer{z-index:5}
+  #stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-height:0;padding:0 6px 10px}
+  #status{text-align:center;min-height:1.4em;color:#7fc9a0;margin:0 0 8px;font-size:13px;letter-spacing:2px;text-transform:uppercase;text-shadow:0 0 8px #000}
+  #cap{max-height:26vh;overflow-y:auto;text-align:center;font-size:17px;line-height:1.45;color:#d8ffe8;max-width:520px;text-shadow:0 0 8px #000,0 0 14px #000}
+  #tray{display:none;gap:8px;overflow-x:auto;padding:6px 0}
+  #tray.show{display:flex}
+  .chip{position:relative;flex:none;width:64px;height:64px;border-radius:10px;overflow:hidden;border:1px solid #1d5c3b}
+  .chip img{width:100%;height:100%;object-fit:cover}
+  .chip button{position:absolute;top:2px;right:2px;width:22px;height:22px;border:0;border-radius:50%;background:#000a;color:#fff;font-size:14px;line-height:1;padding:0}
+  #row{display:flex;gap:8px;align-items:center;margin:6px 0 12px;padding:6px;border:1px solid #1d5c3b;border-radius:28px;background:#06150dcc;backdrop-filter:blur(8px)}
+  #txt{flex:1;padding:10px 6px;font-size:16px;border:0;outline:0;background:transparent;color:#d8ffe8;min-width:0}
+  #att,#send{flex:none;width:42px;height:42px;border:0;border-radius:50%;font-size:20px;line-height:1;padding:0}
+  #att{background:transparent;color:var(--g)}
+  #send{background:var(--g);color:var(--bg);font-weight:700}
+  #drawer{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom);
+    background:#010a06f2;backdrop-filter:blur(10px);transform:translateX(100%);transition:transform .25s ease}
+  #drawer.open{transform:none}
+  #dbar{display:flex;justify-content:space-between;align-items:center;padding:10px 0;color:var(--g);letter-spacing:4px}
+  #dbar a{color:#8aa6ff;text-decoration:none;font-size:14px;letter-spacing:0;margin-left:14px}
+  #close{width:44px;height:44px;border:1px solid #1d5c3b;border-radius:12px;background:transparent;color:var(--g);font-size:20px}
+  #log{flex:1;overflow-y:auto;font-size:16px;line-height:1.4;-webkit-overflow-scrolling:touch}
+  .l{margin:8px 0;padding:8px 12px;border-radius:12px;background:#06150d;border-left:4px solid var(--g);white-space:pre-wrap}
+  .l.you{border-color:#e0b947;background:#14130a}
+  .l.sys{border-color:#5a6a72;color:#9ab}
+  label{font-size:14px;color:#9ab;display:block;margin:10px 0 14px}
+</style></head><body>
+<iframe id="bg" src="/faces/board/?embed=1" tabindex="-1" aria-hidden="true"></iframe>
+<div id="bar"><button id="menu" aria-label="Menu">&#9776;</button><span>JARVIS</span><i></i></div>
+<div id="missions"></div>
+<div id="modes"><button id="pThink"></button><button id="pSilent"></button></div>
+<div id="deckbar"><button id="resume"></button><button id="stopdeck"></button></div>
+<div id="stage">
+  <div id="status">Ready</div>
+  <div id="cap"></div>
+</div>
+<div id="tray"></div>
+<div id="row">
+  <button id="att" aria-label="Attach image">&#128206;</button>
+  <input id="txt" placeholder="Talk to Jarvis" autocomplete="off" enterkeyhint="send">
+  <button id="send" aria-label="Send">&#8593;</button>
+</div>
+<input type="file" id="pick" accept="image/*" multiple hidden>
+<div id="drawer">
+  <div id="dbar"><span>CHAT</span><span><a href="/faces/board/">Face</a><a href="/logout">Log out</a><button id="close" aria-label="Close">&#10005;</button></span></div>
+  <div id="log"></div>
+  <label><input type="checkbox" id="here" checked> Speak replies on this device (mutes this computer's speakers)</label>
+</div>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const logEl = $("#log"), statusEl = $("#status"), capEl = $("#cap");
+let staged = [];
+let since = 0, session = "", feedSince = 0, playing = false, queue = [];
+
+function setStatus(t) { statusEl.textContent = t; }
+function addLine(kind, text) {
+  const d = document.createElement("div");
+  d.className = "l " + kind; d.textContent = text;
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  if (kind !== "you" && kind !== "sys") {
+    capEl.textContent = text;
+    // silent mode: a new reply opens the chat panel instead of being spoken
+    if (prefs.silent && feedLive && kind === "agent") $("#drawer").classList.add("open");
+  }
+}
+
+// Toggles shared with the voice line through /prefs (PC thinking sound, silent mode)
+const prefs = { mute_thinking: false, silent: false };
+let feedLive = false;   // true once the lines already in the feed have been loaded
+const svg = p => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
+const ICON = {
+  sound: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>'),
+  soundOff: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9l5 6M22 9l-5 6"/>'),
+  bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>'),
+  bellOff: svg('<path d="M6 16V11a6 6 0 0 1 9-5.2M18 11v5l2 2H4"/><path d="M10 21h4M3 3l18 18"/>'),
+  play: svg('<path d="M7 4l13 8-13 8z"/>'),
+  close: svg('<path d="M5 5l14 14M19 5L5 19"/>')
+};
+const setBtn = (el, icon, text) => { el.innerHTML = icon + "<span>" + text + "</span>"; };
+setBtn($("#resume"), ICON.play, "Slideshow");
+setBtn($("#stopdeck"), ICON.close, "Close slideshow");
+function paintPrefs() {
+  setBtn($("#pThink"), prefs.mute_thinking ? ICON.soundOff : ICON.sound, prefs.mute_thinking ? "Thinking sound: off" : "Thinking sound: on");
+  $("#pThink").classList.toggle("on", prefs.mute_thinking);
+  setBtn($("#pSilent"), prefs.silent ? ICON.bellOff : ICON.bell, prefs.silent ? "Silent: on" : "Silent mode");
+  $("#pSilent").classList.toggle("on", prefs.silent);
+}
+paintPrefs();
+async function setPref(key) {
+  prefs[key] = !prefs[key]; paintPrefs();
+  try {
+    const r = await fetch("/prefs", { method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [key]: prefs[key] }) });
+    if (!r.ok) throw new Error("prefs " + r.status);
+  } catch (e) { prefs[key] = !prefs[key]; paintPrefs(); setStatus("Setting not saved"); }
+}
+async function pollPrefs() {
+  try {
+    const p = await (await fetch("/prefs", { cache: "no-store" })).json();
+    prefs.mute_thinking = !!p.mute_thinking; prefs.silent = !!p.silent; paintPrefs();
+  } catch (e) {}
+}
+$("#pThink").onclick = () => setPref("mute_thinking");
+$("#pSilent").onclick = () => setPref("silent");
+
+$("#menu").onclick = () => $("#drawer").classList.add("open");
+$("#close").onclick = () => $("#drawer").classList.remove("open");
+
+// A media element is not muted by the iPhone silent switch; iOS only lets it
+// play after a tap, so the first touch unlocks it with a silent clip.
+const player = new Audio();
+player.playsInline = true;
+function unlockAudio() {
+  player.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+  player.play().catch(() => {});
+  removeEventListener("touchend", unlockAudio); removeEventListener("click", unlockAudio);
+}
+addEventListener("touchend", unlockAudio); addEventListener("click", unlockAudio);
+
+const MAX_FILES = 10, MAX_BYTES = 25 * 1024 * 1024;
+
+// a deck is showing inside the framed face: lift the frame over the controls so it can be read and closed
+addEventListener("message", e => {
+  if (e.origin === location.origin && e.data && typeof e.data.avpresent === "boolean")
+    document.body.classList.toggle("show", e.data.avpresent);
+});
+
+// Slideshow controls for chat mode. A deck keeps playing (and narrating) while you chat, so:
+// Resume brings the slides back; Close stops the narration here and hides the slides until a new deck.
+let muted = false, deckId = "", closedId = "";
+const bgFrame = $("#bg");
+function tellFace(msg) { try { bgFrame.contentWindow.postMessage(msg, location.origin); } catch (e) {} }
+$("#resume").onclick = () => { muted = false; tellFace({ avresume: true }); };
+$("#stopdeck").onclick = () => {
+  closedId = deckId; muted = true; queue.length = 0;
+  player.pause(); if (player.onended) player.onended();   // frees the playback loop
+  tellFace({ avclose: true });
+  document.body.classList.remove("deck", "show");
+  idle();
+};
+async function pollDeck() {
+  try {
+    const d = await (await fetch("/present", { cache: "no-store" })).json();
+    const open = !!(d.open && Array.isArray(d.slides) && d.slides.length);
+    if (open && String(d.id) !== deckId) { deckId = String(d.id); if (deckId !== closedId) muted = false; }
+    if (!open) muted = false;       // the closed deck has ended: normal replies speak again
+    document.body.classList.toggle("deck", open && deckId !== closedId);
+  } catch (e) {}
+}
+
+function paintTray() {
+  const tray = $("#tray");
+  tray.textContent = "";
+  for (const it of staged) {
+    const c = document.createElement("div"); c.className = "chip";
+    const im = document.createElement("img"); im.src = it.url; c.appendChild(im);
+    const x = document.createElement("button"); x.textContent = "\u00d7";
+    x.onclick = () => { staged.splice(staged.indexOf(it), 1); URL.revokeObjectURL(it.url); paintTray(); };
+    c.appendChild(x); tray.appendChild(c);
+  }
+  tray.classList.toggle("show", staged.length > 0);
+}
+function stage(files) {
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) { setStatus("Images only"); continue; }
+    if (staged.length >= MAX_FILES) { setStatus("Max " + MAX_FILES + " images"); break; }
+    if (f.size > MAX_BYTES) { setStatus("Image too big"); continue; }
+    const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+    const name = `phone-${new Date().toISOString().replace(/[:.]/g, "-")}-${staged.length}.${ext}`;
+    staged.push({ file: f, name, url: URL.createObjectURL(f) });
+  }
+  paintTray();
+}
+
+async function send() {
+  const txt = $("#txt"), text = txt.value.trim(), files = staged.splice(0);
+  if (!text && !files.length) return;
+  txt.value = ""; paintTray(); muted = false;
+  addLine("you", text || "(image)");
+  setStatus("Sending...");
+  try {
+    const paths = [];
+    for (const it of files) {
+      const r = await fetch("/upload", { method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(it.name) },
+        body: it.file });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) throw new Error("upload " + r.status);
+      paths.push((await r.json()).path);
+      URL.revokeObjectURL(it.url);
+    }
+    const r = await fetch("/say", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(files.length ? { text, files: paths } : { text }) });
+    if (!r.ok) throw new Error("say " + r.status);
+    setStatus("Thinking...");
+  } catch (e) { setStatus("Not sent: " + e.message); }
+}
+$("#send").onclick = send;
+$("#txt").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); send(); } });
+$("#txt").addEventListener("paste", e => {
+  const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
+  if (!fs.length) return;
+  if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+  stage(fs);
+});
+$("#att").onclick = () => $("#pick").click();
+$("#pick").onchange = e => { stage([...e.target.files]); e.target.value = ""; };
+
+function idle() { setStatus("Ready"); }
+async function playNext() {
+  if (playing || !queue.length) { if (!playing) { document.body.classList.remove("speak"); idle(); } return; }
+  playing = true; document.body.classList.add("speak"); setStatus("Speaking...");
+  const url = queue.shift();
+  try {
+    const blob = await (await fetch(url)).blob();
+    const u = URL.createObjectURL(blob);
+    player.src = u;
+    await new Promise((res, rej) => {
+      player.onended = res; player.onerror = rej;
+      player.play().catch(rej);
+    });
+    URL.revokeObjectURL(u);
+  } catch (e) { /* skip a bad clip */ }
+  playing = false; playNext();
+}
+
+const GLYPH = { done: "\u2713", failed: "\u2717", stopped: "\u25A0", lost: "!" };
+const GONE_S = 600;
+let mDismissed = new Set();
+try { mDismissed = new Set(JSON.parse(localStorage.getItem("avmDismissed") || "[]")); } catch (e) {}
+async function pollMissions() {
+  try {
+    const r = await (await fetch("/missions", { cache: "no-store" })).json();
+    const now = r.now || Date.now() / 1000;
+    const box = $("#missions");
+    box.textContent = "";
+    for (const m of r.missions || []) {
+      const running = m.status === "running";
+      if (!running && (mDismissed.has(m.id) || now - (m.updated || 0) >= GONE_S)) continue;
+      const mdl = (m.model || "").replace(/^claude-/, "");
+      const b = document.createElement("div");
+      b.className = "mb " + m.status;
+      const n = document.createElement("span"); n.className = "n"; n.textContent = GLYPH[m.status] || String(m.num || "?");
+      const t = document.createElement("div"); t.className = "t";
+      const t1 = document.createElement("b"); t1.textContent = m.title || m.task || "mission";
+      const t2 = document.createElement("span"); t2.className = "s";
+      t2.textContent = (running ? (m.intent || "working...") : m.status) + (mdl ? " \u00B7 " + mdl : "");
+      t.append(t1, t2); b.append(n, t);
+      if (!running) {
+        const x = document.createElement("button"); x.textContent = "\u00D7"; x.setAttribute("aria-label", "dismiss");
+        x.onclick = () => {
+          mDismissed.add(m.id);
+          try { localStorage.setItem("avmDismissed", JSON.stringify([...mDismissed].slice(-200))); } catch (e) {}
+          b.remove();
+        };
+        b.append(x);
+      }
+      box.append(b);
+    }
+  } catch (e) {}
+}
+
+let polling = false;
+const queued = new Set();
+async function pollOut() {
+  if (polling) return;
+  polling = true;
+  try {
+    const hb = $("#here").checked ? 1 : 0;
+    const r = await fetch(`/remote/out?since=${since}&hb=${hb}`, { cache: "no-store" });
+    if (r.status === 401) { location.href = "/login"; return; }
+    const j = await r.json();
+    for (const it of j.items || []) {
+      since = Math.max(since, it.n);
+      if (hb && !muted && !queued.has(it.n)) { queued.add(it.n); queue.push(it.url); }
+    }
+    if (queue.length) playNext();
+  } catch (e) {}
+  polling = false;
+}
+
+async function pollFeed() {
+  try {
+    const r = await fetch(`/feed?session=${encodeURIComponent(session)}&since=${feedSince}`, { cache: "no-store" });
+    const f = await r.json();
+    if (f.session && f.session !== session) { session = f.session; feedSince = 0; logEl.textContent = ""; }
+    for (const it of f.items || []) {
+      if (!(it.id > feedSince)) continue;
+      feedSince = it.id;
+      addLine(it.kind || "sys", it.text);
+    }
+    feedLive = true;
+  } catch (e) {}
+}
+
+(async () => {
+  // start "since" at the newest clip so old replies are not replayed
+  try { const j = await (await fetch("/remote/out?since=0")).json(); for (const it of j.items || []) since = Math.max(since, it.n); } catch (e) {}
+  setInterval(pollOut, 700); setInterval(pollFeed, 900); setInterval(pollDeck, 1000); setInterval(pollPrefs, 3000); pollPrefs();
+  setInterval(pollMissions, 2500); pollMissions();
+})();
+</script></body></html>
